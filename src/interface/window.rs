@@ -1,11 +1,18 @@
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
     output::{OutputHandler, OutputState},
-    reexports::client::{
-        globals::registry_queue_init,
-        protocol::{wl_output, wl_shm, wl_surface},
-        Connection, QueueHandle,
+    reexports::{
+        calloop::EventLoop,
+        calloop_wayland_source::WaylandSource,
+        client::{
+            globals::registry_queue_init,
+            protocol::{wl_output, wl_shm, wl_surface},
+            Connection, QueueHandle,
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -20,16 +27,36 @@ use smithay_client_toolkit::{
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
+use super::cat::draw_cat;
 use super::pixels::rgba_to_argb;
+use super::text::TextRenderer;
+use crate::data::cat::{state_cat, State};
+use crate::data::clock::clock_time;
+use crate::data::cpu::CpuSampler;
+use crate::data::ram::ram_percent;
 
 // ---- Bar measurements (in pixels) ----
 const HEIGHT: u32 = 40;
 const MARGIN_TOP: i32 = 8;
 const MARGIN_SIDES: i32 = 12;
+const PADDING_X: f32 = 18.0;
+const METRIC_GAP: f32 = 16.0;
+const LABEL_VALUE_GAP: f32 = 5.0;
 const RADIUS: f32 = 14.0;
 
-// Background: very dark gray, translucent (RGBA).
+// ---- Cat placement: (CAT_X, CAT_BASE_Y) is where the cat's feet land ----
+const CAT_X: f32 = 34.0;
+const CAT_BASE_Y: f32 = 29.0;
+const CAT_SCALE: f32 = 0.15;
+
+// ---- Typography ----
+const CLOCK_FONT_SIZE: f32 = 15.0;
+const METRIC_FONT_SIZE: f32 = 13.5;
+
+// ---- Colors (RGBA) ----
 const BACKGROUND: (u8, u8, u8, u8) = (18, 18, 18, 170);
+const TEXT_LIGHT: (u8, u8, u8, u8) = (242, 242, 242, 255);
+const TEXT_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 255); // #D4AF37
 
 /// Bar state. Holds everything the window needs.
 struct Bar {
@@ -40,7 +67,18 @@ struct Bar {
     layer: LayerSurface,
     width: u32,
     height: u32,
+    pixmap: Option<Pixmap>,
+    text: TextRenderer,
     exit: bool,
+    configured: bool,
+    start: Instant,
+    last_draw: Instant,
+    last_sample: Instant,
+    cpu: CpuSampler,
+    cat_state: State,
+    clock_text: String,
+    cpu_text: String,
+    ram_text: String,
 }
 
 /// Builds the outline of a rectangle with rounded corners.
@@ -74,38 +112,169 @@ fn paint_background(pixmap: &mut Pixmap) {
     pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
 }
 
+/// Formats a percentage clamped to `0..=100` into `buf` without allocating.
+fn format_percent(buf: &mut String, value: f32) {
+    buf.clear();
+    let pct = value.clamp(0.0, 100.0).round() as u32;
+    let _ = write!(buf, "{pct}%");
+}
+
+/// Draws the clock centered and CPU/RAM metrics right-aligned on the bar.
+fn paint_text(
+    pixmap: &mut Pixmap,
+    text: &mut TextRenderer,
+    clock: &str,
+    cpu_val: &str,
+    ram_val: &str,
+) {
+    let w = pixmap.width() as f32;
+    let h = pixmap.height() as f32;
+
+    // Centered clock.
+    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
+    let clock_x = (w - clock_w) * 0.5;
+    text.draw_centered_y(pixmap, clock, clock_x, h, CLOCK_FONT_SIZE, TEXT_LIGHT);
+
+    // Right-aligned metrics: "CPU xx%"  "RAM xx%".
+    let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
+    let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
+    let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
+    let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
+    let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
+
+    let ram_val_x = w - PADDING_X - ram_val_w;
+    let ram_label_x = ram_val_x - LABEL_VALUE_GAP - ram_label_w;
+    let cpu_val_x = ram_label_x - METRIC_GAP - cpu_val_w;
+    let cpu_label_x = cpu_val_x - LABEL_VALUE_GAP - cpu_label_w;
+
+    text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
+    text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+    text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
+    text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+}
+
+/// How often the cat needs a new frame. Calm cats redraw less (saves CPU).
+fn frame_interval(state: &State) -> Duration {
+    match state {
+        State::Sleeping | State::Awake => Duration::from_millis(50),
+        State::Walking | State::Agitated => Duration::from_millis(33),
+    }
+}
+
 impl Bar {
+    /// Refreshes CPU, RAM, clock, and cat state (called once per second).
+    fn sample_metrics(&mut self) {
+        let usage = self.cpu.sample();
+        self.cat_state = state_cat(usage);
+        format_percent(&mut self.cpu_text, usage);
+        format_percent(&mut self.ram_text, ram_percent());
+        self.clock_text = clock_time();
+    }
+
+    /// Ensures the reusable `Pixmap` matches `(width, height)` and clears it.
+    fn ensure_pixmap(&mut self) -> Option<&mut Pixmap> {
+        let needs_alloc = self
+            .pixmap
+            .as_ref()
+            .is_none_or(|p| p.width() != self.width || p.height() != self.height);
+        if needs_alloc {
+            self.pixmap = Pixmap::new(self.width, self.height);
+        }
+        let pixmap = self.pixmap.as_mut()?;
+        pixmap.data_mut().fill(0);
+        Some(pixmap)
+    }
+
     /// Draws one frame and sends it to the compositor.
     fn draw(&mut self) {
         let (w, h) = (self.width, self.height);
-        let Some(mut pixmap) = Pixmap::new(w, h) else {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let elapsed = self.start.elapsed().as_secs_f32();
+        if self.ensure_pixmap().is_none() {
+            return;
+        }
+        let Some(pixmap) = self.pixmap.as_mut() else {
             return;
         };
-        paint_background(&mut pixmap);
+        paint_background(pixmap);
+        draw_cat(pixmap, &self.cat_state, elapsed, CAT_X, CAT_BASE_Y, CAT_SCALE);
+        paint_text(
+            pixmap,
+            &mut self.text,
+            &self.clock_text,
+            &self.cpu_text,
+            &self.ram_text,
+        );
 
         let stride = w as i32 * 4;
-        let (buffer, canvas) = self
-            .pool
-            .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
-            .expect("failed to create the buffer");
+        let (buffer, canvas) = match self.pool.create_buffer(
+            w as i32,
+            h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!("astatine: failed to allocate Wayland buffer: {err}");
+                return;
+            }
+        };
         rgba_to_argb(pixmap.data(), canvas);
 
         let surface = self.layer.wl_surface();
         surface.damage_buffer(0, 0, w as i32, h as i32);
-        buffer.attach_to(surface).expect("failed to attach the buffer");
+        if let Err(err) = buffer.attach_to(surface) {
+            eprintln!("astatine: failed to attach Wayland buffer: {err}");
+            return;
+        }
         self.layer.commit();
+    }
+
+    /// Called after every wake-up of the event loop: samples system metrics
+    /// once per second and redraws when the next frame is due.
+    fn tick(&mut self) {
+        if !self.configured {
+            return;
+        }
+        if self.last_sample.elapsed() >= Duration::from_secs(1) {
+            self.last_sample = Instant::now();
+            self.sample_metrics();
+        }
+        if self.last_draw.elapsed() >= frame_interval(&self.cat_state) {
+            self.last_draw = Instant::now();
+            self.draw();
+        }
+    }
+
+    /// How long the event loop may sleep before the next frame is due.
+    fn timeout(&self) -> Duration {
+        if !self.configured {
+            return Duration::from_millis(100);
+        }
+        let next_frame = frame_interval(&self.cat_state).saturating_sub(self.last_draw.elapsed());
+        let next_sample = Duration::from_secs(1).saturating_sub(self.last_sample.elapsed());
+        next_frame.min(next_sample)
     }
 }
 
 /// Interface entry point: creates the window and runs the event loop.
-pub fn run() {
-    let conn = Connection::connect_to_env().expect("could not find the Wayland server");
-    let (globals, mut queue) = registry_queue_init(&conn).expect("failed to list globals");
+pub fn run() -> Result<(), String> {
+    let text = TextRenderer::new()?;
+
+    let conn = Connection::connect_to_env()
+        .map_err(|err| format!("could not connect to Wayland display: {err}"))?;
+    let (globals, queue) = registry_queue_init::<Bar>(&conn)
+        .map_err(|err| format!("failed to query Wayland globals: {err}"))?;
     let qh = queue.handle();
 
-    let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor not available");
-    let layer_shell = LayerShell::bind(&globals, &qh).expect("layer-shell not available");
-    let shm = Shm::bind(&globals, &qh).expect("wl_shm not available");
+    let compositor = CompositorState::bind(&globals, &qh)
+        .map_err(|err| format!("wl_compositor not available: {err}"))?;
+    let layer_shell = LayerShell::bind(&globals, &qh).map_err(|err| {
+        format!("zwlr_layer_shell_v1 not supported by this compositor: {err}")
+    })?;
+    let shm = Shm::bind(&globals, &qh).map_err(|err| format!("wl_shm not available: {err}"))?;
 
     let surface = compositor.create_surface(&qh);
     let layer =
@@ -121,7 +290,14 @@ pub fn run() {
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
 
-    let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm).expect("failed to create the pool");
+    let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm)
+        .map_err(|err| format!("failed to create shared memory pool: {err}"))?;
+
+    let now = Instant::now();
+    let mut cpu_text = String::with_capacity(8);
+    let mut ram_text = String::with_capacity(8);
+    format_percent(&mut cpu_text, 0.0);
+    format_percent(&mut ram_text, ram_percent());
 
     let mut bar = Bar {
         registry_state: RegistryState::new(&globals),
@@ -131,12 +307,36 @@ pub fn run() {
         layer,
         width: 1920,
         height: HEIGHT,
+        pixmap: None,
+        text,
         exit: false,
+        configured: false,
+        start: now,
+        last_draw: now,
+        last_sample: now,
+        cpu: CpuSampler::new(),
+        cat_state: State::Sleeping,
+        clock_text: clock_time(),
+        cpu_text,
+        ram_text,
     };
 
+    // Event loop: Wayland events plus our own wake-ups for animation.
+    let mut event_loop: EventLoop<Bar> = EventLoop::try_new()
+        .map_err(|err| format!("failed to create event loop: {err}"))?;
+    WaylandSource::new(conn, queue)
+        .insert(event_loop.handle())
+        .map_err(|err| format!("failed to register Wayland source: {err}"))?;
+
     while !bar.exit {
-        queue.blocking_dispatch(&mut bar).expect("event loop error");
+        let timeout = bar.timeout();
+        event_loop
+            .dispatch(timeout, &mut bar)
+            .map_err(|err| format!("event loop error: {err}"))?;
+        bar.tick();
     }
+
+    Ok(())
 }
 
 // ---- Wayland boilerplate (mostly empty for now) ----
@@ -162,6 +362,8 @@ impl LayerShellHandler for Bar {
         if h > 0 {
             self.height = h;
         }
+        self.configured = true;
+        self.last_draw = Instant::now();
         self.draw();
     }
 }
@@ -255,5 +457,38 @@ mod tests {
         let center = pixmap.pixel(50, 20).expect("center pixel");
         assert_eq!(center.alpha(), BACKGROUND.3);
         assert!(center.red() > 0 && center.red() <= BACKGROUND.0);
+    }
+
+    #[test]
+    fn frame_interval_matches_cat_activity() {
+        assert_eq!(frame_interval(&State::Sleeping), Duration::from_millis(50));
+        assert_eq!(frame_interval(&State::Awake), Duration::from_millis(50));
+        assert_eq!(frame_interval(&State::Walking), Duration::from_millis(33));
+        assert_eq!(frame_interval(&State::Agitated), Duration::from_millis(33));
+    }
+
+    #[test]
+    fn format_percent_clamps_and_rounds() {
+        let mut buf = String::new();
+        format_percent(&mut buf, -5.0);
+        assert_eq!(buf, "0%");
+        format_percent(&mut buf, 42.6);
+        assert_eq!(buf, "43%");
+        format_percent(&mut buf, 120.0);
+        assert_eq!(buf, "100%");
+    }
+
+    #[test]
+    fn paint_text_renders_center_and_right_regions() {
+        let mut renderer = TextRenderer::new().expect("embedded font");
+        let mut pixmap = Pixmap::new(800, HEIGHT).expect("valid pixmap");
+        paint_text(&mut pixmap, &mut renderer, "12:34", "24%", "61%");
+
+        let has_center = (350..450)
+            .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
+        let has_right = (620..790)
+            .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
+        assert!(has_center, "expected clock pixels in the center");
+        assert!(has_right, "expected CPU/RAM pixels on the right");
     }
 }

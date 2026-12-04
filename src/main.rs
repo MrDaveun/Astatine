@@ -2,5 +2,8 @@ mod data;
 mod interface;
 
 fn main() {
-    interface::window::run();
+    if let Err(err) = interface::window::run() {
+        eprintln!("astatine: {err}");
+        std::process::exit(1);
+    }
 }

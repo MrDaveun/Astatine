@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --target x86_64-unknown-linux-gnu
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-unknown-linux-gnu
+
+      - name: Check shared library dependencies
+        run: ldd target/x86_64-unknown-linux-gnu/release/astatine
+
+      - name: Package release archive
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/astatine dist/astatine
+          chmod +x dist/astatine
+          tar -czf dist/astatine-x86_64-linux.tar.gz \
+            -C dist astatine \
+            -C .. README.md README.pt-BR.md hyprland-example.conf
+          rm dist/astatine
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/astatine-x86_64-linux.tar.gz
