@@ -69,3 +69,7 @@ Requires Linux with `cargo`, `pkg-config`, and `libdbus-1-dev` (for the unused `
 cargo test
 cargo build --release
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE). The embedded `Poppins-Regular` font is licensed under the SIL Open Font License 1.1.

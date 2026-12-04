@@ -69,3 +69,7 @@ Requer Linux com `cargo`, `pkg-config` e `libdbus-1-dev` (usado pelo módulo `mu
 cargo test
 cargo build --release
 ```
+
+## Licença
+
+MIT — veja [LICENSE](LICENSE). A fonte embutida `Poppins-Regular` é licenciada sob a SIL Open Font License 1.1.
