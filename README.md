@@ -10,23 +10,21 @@
 
 ---
 
-> Early development (data layer).
+> Early development.
 
 ## Current modules
 
-- **CPU** — usage sampling via `/proc/stat`
-- **RAM** — usage percentage via `/proc/meminfo`
-- **Clock** — local time (`HH:MM`)
-- **Music** — current track and playback controls via MPRIS
-- **Cat** — reactive state based on CPU usage (`Sleeping`, `Awake`, `Walking`, `Agitated`)
+- **data** — `cpu` (`/proc/stat`), `ram` (`/proc/meminfo`), `clock` (`HH:MM`), `music` (MPRIS), and `cat` (reactive CPU state)
+- **interface** — Wayland `wlr-layer-shell` `window` (`smithay-client-toolkit` + `tiny-skia`) and `pixels` (`RGBA` → `ARGB8888`)
 
 ## Requirements
 
-- Linux with Rust toolchain (`cargo`)
-- `pkg-config` and `libdbus-1-dev` (for `mpris`)
+- Linux (Wayland with `wlr-layer-shell`) and Rust toolchain (`cargo`)
+- `pkg-config`, `libdbus-1-dev`, and `libxkbcommon-dev`
 
-## Tests
+## Run & Test
 
 ```bash
+cargo run
 cargo test
 ```
