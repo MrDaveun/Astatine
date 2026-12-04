@@ -1,0 +1,94 @@
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub position: u64,
+    pub length: u64,
+}
+
+pub fn current_track() -> Option<Track> {
+    let player = active_player()?;
+    let metadata = player.get_metadata().ok()?;
+    let status = player.get_playback_status().ok()?;
+
+    Some(Track {
+        title: metadata.title().unwrap_or("No Title").to_string(),
+        artist: metadata.artists().map(|a| a.join(", ")).unwrap_or_default(),
+        playing: matches!(status, mpris::PlaybackStatus::Playing),
+        position: player.get_position().map(|d| d.as_secs()).unwrap_or(0),
+        length: metadata.length().map(|d| d.as_secs()).unwrap_or(0),
+    })
+}
+
+fn active_player() -> Option<mpris::Player> {
+    let finder = mpris::PlayerFinder::new().ok()?;
+    finder.find_active().ok()
+}
+
+pub fn play_pause() {
+    if let Some(player) = active_player() {
+        let _ = player.play_pause();
+    }
+}
+
+pub fn next() {
+    if let Some(player) = active_player() {
+        let _ = player.next();
+    }
+}
+
+pub fn previous() {
+    if let Some(player) = active_player() {
+        let _ = player.previous();
+    }
+}
+
+pub fn fmt_time(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    let rest = seconds % 60;
+
+    format!("{}:{:02}", minutes, rest)
+}
+
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let chunk = text.chars().take(max.saturating_sub(1)).collect::<String>();
+        format!("{}…", chunk)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmt_time_formats_minutes_and_seconds() {
+        assert_eq!(fmt_time(0), "0:00");
+        assert_eq!(fmt_time(5), "0:05");
+        assert_eq!(fmt_time(59), "0:59");
+        assert_eq!(fmt_time(60), "1:00");
+        assert_eq!(fmt_time(125), "2:05");
+        assert_eq!(fmt_time(3661), "61:01");
+    }
+
+    #[test]
+    fn truncate_keeps_short_and_exact_text() {
+        assert_eq!(truncate("", 3), "");
+        assert_eq!(truncate("abc", 5), "abc");
+        assert_eq!(truncate("abc", 3), "abc");
+    }
+
+    #[test]
+    fn truncate_cuts_long_text_with_ellipsis() {
+        assert_eq!(truncate("Astatine", 5), "Asta…");
+        assert_eq!(truncate("Astatine", 1), "…");
+        assert_eq!(truncate("Astatine", 0), "…");
+    }
+
+    #[test]
+    fn truncate_handles_unicode() {
+        assert_eq!(truncate("café music", 6), "café …");
+    }
+}

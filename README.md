@@ -1,11 +1,32 @@
-<div align="center">
+<p align="center">
+  <img src="assets/logo.png" alt="Astatine Logo" width="200" />
+</p>
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+<h1 align="center">Astatine</h1>
 
-  <h1>Built with AI Studio</h2>
+<p align="center">
+  A minimalist status bar (Waybar) written in Rust for Linux.
+</p>
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+> Early development (data layer).
 
-</div>
+## Current modules
+
+- **CPU** — usage sampling via `/proc/stat`
+- **RAM** — usage percentage via `/proc/meminfo`
+- **Clock** — local time (`HH:MM`)
+- **Music** — current track and playback controls via MPRIS
+- **Cat** — reactive state based on CPU usage (`Sleeping`, `Awake`, `Walking`, `Agitated`)
+
+## Requirements
+
+- Linux with Rust toolchain (`cargo`)
+- `pkg-config` and `libdbus-1-dev` (for `mpris`)
+
+## Tests
+
+```bash
+cargo test
+```
