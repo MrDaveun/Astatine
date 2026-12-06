@@ -88,9 +88,31 @@ impl TextRenderer {
         size: f32,
         color: (u8, u8, u8, u8),
     ) {
+        let w = pixmap.width() as i32;
+        self.draw_baseline_clipped(pixmap, text, x, baseline_y, size, color, 0, w);
+    }
+
+    /// Draws `text` clipped horizontally to `[clip_left, clip_right)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_baseline_clipped(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x: f32,
+        baseline_y: f32,
+        size: f32,
+        color: (u8, u8, u8, u8),
+        clip_left: i32,
+        clip_right: i32,
+    ) {
         let pm_w = pixmap.width() as i32;
         let pm_h = pixmap.height() as i32;
         let base_y = baseline_y.round() as i32;
+        let left = clip_left.max(0);
+        let right = clip_right.min(pm_w);
+        if left >= right || color.3 == 0 {
+            return;
+        }
         let mut cursor_x = x;
 
         for ch in text.chars() {
@@ -109,6 +131,8 @@ impl TextRenderer {
                     pixmap.data_mut(),
                     pm_w,
                     pm_h,
+                    left,
+                    right,
                     &glyph.bitmap,
                     m.width as i32,
                     m.height as i32,
@@ -141,6 +165,8 @@ fn blit_glyph(
     dst: &mut [u8],
     dst_w: i32,
     dst_h: i32,
+    clip_left: i32,
+    clip_right: i32,
     bitmap: &[u8],
     gw: i32,
     gh: i32,
@@ -158,9 +184,9 @@ fn blit_glyph(
         return;
     }
 
-    let x_start = 0.max(-gx);
+    let x_start = 0.max(clip_left - gx);
     let y_start = 0.max(-gy);
-    let x_end = gw.min(dst_w - gx);
+    let x_end = gw.min(clip_right - gx);
     let y_end = gh.min(dst_h - gy);
 
     for row in y_start..y_end {

@@ -17,14 +17,22 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/preview.png" alt="Prévia do Astatine" width="100%" />
+  <img src="assets/preview.png" alt="Prévia do Astatine (v0.1.0-beta.2)" width="100%" />
+  <br />
+  <sub>Prévia estática da tag <code>v0.1.0-beta.2</code> (nova imagem será atualizada na <code>v0.1.0-beta.3</code>)</sub>
+</p>
+
+<p align="center">
+  <img src="assets/preview.gif" alt="Prévia animada do Astatine (próxima v0.1.0-beta.3)" width="100%" />
+  <br />
+  <sub>Prévia animada renderizada direto pelo Astatine (layout compacto, workspaces e animações da ilha — próxima <code>v0.1.0-beta.3</code>)</sub>
 </p>
 
 ## Recursos
 
-- **Esquerda**: Gato animado que reage à carga de CPU (`Sleeping`, `Awake`, `Walking`, `Agitated`) ao lado das métricas `CPU xx%` e `RAM xx%`
-- **Centro**: Ilha multitarefas (atualmente com player de música MPRIS, controles anterior / play-pause / próximo, título/artista, tempo e barra de progresso; preparada para futuros modos como pesquisa)
-- **Direita**: Relógio local (`HH:MM`)
+- **Esquerda**: Gato animado fora das pílulas, pílula unificada `CPU xx% | RAM xx%` e pílula de workspaces do Hyprland clicáveis (com indicador dourado deslizante)
+- **Centro**: Pílula compacta e animada da ilha multitarefas (expande/recolhe suavemente ao surgir ou sumir mídia, desliza/fade ao trocar de faixa, controles MPRIS clicáveis, tempo e barra de progresso; preparada para futuros modos como pesquisa)
+- **Direita**: Pílula de bateria (oculta automaticamente em desktops, com raio ao carregar e alerta vermelho em bateria baixa) ao lado da pílula do relógio (`HH:MM`)
 
 ## Instalação (sem precisar instalar Rust)
 
@@ -46,7 +54,23 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
    mkdir -p ~/.local/bin
    mv astatine ~/.local/bin/astatine
    ```
-2. Abra o arquivo `~/.config/hypr/hyprland.conf` e adicione as linhas de `hyprland-example.conf`:
+2. Adicione as regras na configuração do Hyprland:
+
+   **Hyprland 0.55+ (`~/.config/hypr/hyprland.lua` — veja `hyprland-example.lua`):**
+   ```lua
+   hl.on("hyprland.start", function()
+       hl.exec_cmd("/home/SEU_USUARIO/.local/bin/astatine")
+   end)
+
+   -- A sintaxe pode variar conforme a versão do Hyprland — confira a sua!
+   hl.layer_rule({
+       match = { namespace = "astatine" },
+       blur = true,
+       ignore_alpha = 0.3,
+   })
+   ```
+
+   **Hyprland legado (`~/.config/hypr/hyprland.conf` — veja `hyprland-example.conf`):**
    ```ini
    exec-once = ~/.local/bin/astatine
 

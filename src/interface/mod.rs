@@ -1,3 +1,4 @@
+pub mod battery;
 pub mod cat;
 pub mod island;
 pub mod pixels;

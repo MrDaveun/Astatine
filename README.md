@@ -17,14 +17,22 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/preview.png" alt="Astatine Preview" width="100%" />
+  <img src="assets/preview.png" alt="Astatine Preview (v0.1.0-beta.2)" width="100%" />
+  <br />
+  <sub>Static preview of <code>v0.1.0-beta.2</code> (updated screenshot coming with <code>v0.1.0-beta.3</code>)</sub>
+</p>
+
+<p align="center">
+  <img src="assets/preview.gif" alt="Astatine Animated Preview (upcoming v0.1.0-beta.3)" width="100%" />
+  <br />
+  <sub>Animated preview rendered directly with Astatine (compact layout, workspaces &amp; island transitions — upcoming <code>v0.1.0-beta.3</code>)</sub>
 </p>
 
 ## Features
 
-- **Left**: Animated cat reacting to CPU load (`Sleeping`, `Awake`, `Walking`, `Agitated`) paired with live `CPU xx%` and `RAM xx%` metrics
-- **Center**: Multitasking island (currently active MPRIS music player with previous / play-pause / next controls, track info, timestamp, and progress bar; structured for future modes like search)
-- **Right**: Local clock (`HH:MM`)
+- **Left**: Animated cat sitting outside the pills, combined `CPU xx% | RAM xx%` pill, and clickable Hyprland workspaces pill (with sliding gold active indicator)
+- **Center**: Compact animated multitasking island pill (smooth expand/collapse when media appears or disappears, cross-slide on track change, clickable MPRIS controls, timestamp, and progress bar; structured for future modes like search)
+- **Right**: Battery pill (auto-hidden on desktops, charging bolt & low-battery red state) next to the local clock pill (`HH:MM`)
 
 ## Install (no Rust required)
 
@@ -46,7 +54,23 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
    mkdir -p ~/.local/bin
    mv astatine ~/.local/bin/astatine
    ```
-2. Open `~/.config/hypr/hyprland.conf` and add the lines from `hyprland-example.conf`:
+2. Add the rules to your Hyprland config:
+
+   **Hyprland 0.55+ (`~/.config/hypr/hyprland.lua` — see `hyprland-example.lua`):**
+   ```lua
+   hl.on("hyprland.start", function()
+       hl.exec_cmd("/home/USER/.local/bin/astatine")
+   end)
+
+   -- Syntax may vary by Hyprland version — check your version!
+   hl.layer_rule({
+       match = { namespace = "astatine" },
+       blur = true,
+       ignore_alpha = 0.3,
+   })
+   ```
+
+   **Legacy Hyprland (`~/.config/hypr/hyprland.conf` — see `hyprland-example.conf`):**
    ```ini
    exec-once = ~/.local/bin/astatine
 

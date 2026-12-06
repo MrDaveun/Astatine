@@ -30,41 +30,84 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
+use super::battery::draw_battery;
 use super::cat::draw_cat;
 use super::island::Island;
 use super::pixels::rgba_to_argb;
 use super::text::TextRenderer;
+use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
 use crate::data::clock::clock_time;
 use crate::data::cpu::CpuSampler;
 use crate::data::ram::ram_percent;
+use crate::data::workspaces::{self, Workspace};
 
-// ---- Bar measurements (in pixels) ----
-const HEIGHT: u32 = 40;
-const MARGIN_TOP: i32 = 8;
-const MARGIN_SIDES: i32 = 12;
-const PADDING_X: f32 = 18.0;
-const METRICS_START_X: f32 = 66.0;
-const METRIC_GAP: f32 = 14.0;
-const LABEL_VALUE_GAP: f32 = 5.0;
-const ISLAND_MARGIN_X: f32 = 16.0;
-const RADIUS: f32 = 14.0;
+// ---- Compact bar measurements (in pixels) ----
+const HEIGHT: u32 = 34;
+const MARGIN_TOP: i32 = 6;
+const MARGIN_SIDES: i32 = 10;
+const PADDING_X: f32 = 8.0;
+const PILL_HEIGHT: f32 = 24.0;
+const PILL_PAD_X: f32 = 9.0;
+const PILL_GAP: f32 = 6.0;
+const METRICS_PILL_X: f32 = 50.0;
+const DIVIDER_GAP: f32 = 7.0;
+const LABEL_VALUE_GAP: f32 = 4.0;
+const BATTERY_ICON_SCALE: f32 = 0.76;
+const BATTERY_TEXT_GAP: f32 = 5.0;
+const WS_ITEM_W: f32 = 20.0;
+const WS_ITEM_H: f32 = 18.0;
+const WS_ITEM_GAP: f32 = 2.0;
+const WS_PILL_PAD_X: f32 = 4.0;
+const WS_LERP_SPEED: f32 = 18.0;
+const ISLAND_MARGIN_X: f32 = 10.0;
+const RADIUS: f32 = 12.0;
+
+// ---- Refresh intervals ----
+const ANIM_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const WORKSPACE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const METRICS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 // ---- Cat placement: (CAT_X, CAT_BASE_Y) is where the cat's feet land ----
-const CAT_X: f32 = 34.0;
-const CAT_BASE_Y: f32 = 29.0;
-const CAT_SCALE: f32 = 0.15;
+const CAT_X: f32 = 28.0;
+const CAT_BASE_Y: f32 = 25.0;
+const CAT_SCALE: f32 = 0.13;
 
 // ---- Typography ----
-const CLOCK_FONT_SIZE: f32 = 15.0;
-const METRIC_FONT_SIZE: f32 = 13.5;
+const CLOCK_FONT_SIZE: f32 = 12.5;
+const METRIC_FONT_SIZE: f32 = 11.2;
+const WS_FONT_SIZE: f32 = 10.8;
 
 // ---- Colors (RGBA) ----
 const BACKGROUND: (u8, u8, u8, u8) = (18, 18, 18, 170);
+const PILL_BG: (u8, u8, u8, u8) = (32, 32, 36, 218);
+const PILL_BORDER: (u8, u8, u8, u8) = (255, 255, 255, 30);
+const PILL_BORDER_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 95);
+const PILL_BORDER_RED: (u8, u8, u8, u8) = (229, 75, 75, 120);
+const DIVIDER_COLOR: (u8, u8, u8, u8) = (255, 255, 255, 36);
+const HOVER_BG: (u8, u8, u8, u8) = (255, 255, 255, 28);
 const TEXT_LIGHT: (u8, u8, u8, u8) = (242, 242, 242, 255);
+const TEXT_MUTED: (u8, u8, u8, u8) = (155, 155, 166, 255);
+const TEXT_DARK: (u8, u8, u8, u8) = (18, 18, 20, 255);
 const TEXT_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 255); // #D4AF37
+const TEXT_RED: (u8, u8, u8, u8) = (229, 75, 75, 255);
+
+#[derive(Debug, Clone, Copy)]
+struct WsHit {
+    id: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl WsHit {
+    fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
 
 /// Bar state. Holds everything the window needs.
 struct Bar {
@@ -85,8 +128,16 @@ struct Bar {
     start: Instant,
     last_draw: Instant,
     last_sample: Instant,
+    last_ws_poll: Instant,
     cpu: CpuSampler,
     cat_state: State,
+    workspaces: Vec<Workspace>,
+    ws_hits: Vec<WsHit>,
+    hovered_ws: Option<i32>,
+    ws_indicator_x: Option<f32>,
+    ws_indicator_target: Option<f32>,
+    battery: Option<Battery>,
+    battery_text: String,
     clock_text: String,
     cpu_text: String,
     ram_text: String,
@@ -107,6 +158,53 @@ pub(super) fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tin
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
+}
+
+/// Paints a filled rounded pill with a crisp 1 px border.
+#[allow(clippy::too_many_arguments)]
+fn draw_pill(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    fill: (u8, u8, u8, u8),
+    border: (u8, u8, u8, u8),
+) {
+    let Some(path) = rounded_rect(x, y, w, h, h * 0.5) else {
+        return;
+    };
+    let mut fill_paint = Paint::default();
+    fill_paint.set_color_rgba8(fill.0, fill.1, fill.2, fill.3);
+    fill_paint.anti_alias = true;
+    pixmap.fill_path(&path, &fill_paint, FillRule::Winding, Transform::identity(), None);
+
+    let mut stroke_paint = Paint::default();
+    stroke_paint.set_color_rgba8(border.0, border.1, border.2, border.3);
+    stroke_paint.anti_alias = true;
+    let stroke = Stroke {
+        width: 1.0,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &stroke_paint, &stroke, Transform::identity(), None);
+}
+
+fn fill_rect_rounded(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: (u8, u8, u8, u8),
+) {
+    let Some(path) = rounded_rect(x, y, w, h, r) else {
+        return;
+    };
+    let mut p = Paint::default();
+    p.set_color_rgba8(color.0, color.1, color.2, color.3);
+    p.anti_alias = true;
+    pixmap.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
 }
 
 /// Paints the rounded, translucent bar background.
@@ -130,42 +228,232 @@ fn format_percent(buf: &mut String, value: f32) {
     let _ = write!(buf, "{pct}%");
 }
 
-/// Draws CPU/RAM metrics next to the cat on the left and the clock flush-right.
+/// Formats a battery percentage string into `buf` without allocating.
+fn format_battery_text(buf: &mut String, battery: Option<&Battery>) {
+    buf.clear();
+    if let Some(bat) = battery {
+        let pct = bat
+            .percent
+            .trim()
+            .parse::<f32>()
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0)
+            .round() as u32;
+        let _ = write!(buf, "{pct}%");
+    }
+}
+
+/// Draws the left `[CPU | RAM]` and `[Workspaces]` pills plus the right `[Battery]` and `[Clock]` pills.
+/// Only the animated cat sits outside a pill.
 /// Returns the safe horizontal bounds `(min_x, max_x)` available for the center island.
-fn paint_side_text(
+#[allow(clippy::too_many_arguments)]
+fn paint_side_pills(
     pixmap: &mut Pixmap,
     text: &mut TextRenderer,
     clock: &str,
     cpu_val: &str,
     ram_val: &str,
+    workspaces_list: &[Workspace],
+    ws_hits: &mut Vec<WsHit>,
+    hovered_ws: Option<i32>,
+    ws_indicator_x: &mut Option<f32>,
+    ws_indicator_target: &mut Option<f32>,
+    battery: Option<&Battery>,
+    battery_text: &str,
 ) -> (f32, f32) {
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
+    let pill_y = (h - PILL_HEIGHT) * 0.5;
+    ws_hits.clear();
 
-    // Left metrics right next to the cat: "CPU xx%  RAM xx%".
+    // ---- Left pill: CPU & RAM together (right next to the cat) ----
     let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
     let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
     let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
     let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
     let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
+    let divider_w = 1.0;
 
-    let cpu_label_x = METRICS_START_X;
+    let metrics_pill_w = PILL_PAD_X * 2.0
+        + cpu_label_w
+        + LABEL_VALUE_GAP
+        + cpu_val_w
+        + DIVIDER_GAP * 2.0
+        + divider_w
+        + ram_label_w
+        + LABEL_VALUE_GAP
+        + ram_val_w;
+
+    draw_pill(
+        pixmap,
+        METRICS_PILL_X,
+        pill_y,
+        metrics_pill_w,
+        PILL_HEIGHT,
+        PILL_BG,
+        PILL_BORDER,
+    );
+
+    let cpu_label_x = METRICS_PILL_X + PILL_PAD_X;
     let cpu_val_x = cpu_label_x + cpu_label_w + LABEL_VALUE_GAP;
-    let ram_label_x = cpu_val_x + cpu_val_w + METRIC_GAP;
+    let divider_x = cpu_val_x + cpu_val_w + DIVIDER_GAP;
+    let ram_label_x = divider_x + divider_w + DIVIDER_GAP;
     let ram_val_x = ram_label_x + ram_label_w + LABEL_VALUE_GAP;
-    let left_end = ram_val_x + ram_val_w;
 
     text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
     text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+    fill_rect_rounded(
+        pixmap,
+        divider_x,
+        pill_y + 6.5,
+        divider_w,
+        PILL_HEIGHT - 13.0,
+        0.5,
+        DIVIDER_COLOR,
+    );
     text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
     text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
 
-    // Flush-right clock.
-    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
-    let clock_x = w - PADDING_X - clock_w;
-    text.draw_centered_y(pixmap, clock, clock_x, h, CLOCK_FONT_SIZE, TEXT_LIGHT);
+    let mut left_end = METRICS_PILL_X + metrics_pill_w;
 
-    (left_end + ISLAND_MARGIN_X, clock_x - ISLAND_MARGIN_X)
+    // ---- Optional Hyprland workspaces pill right next to CPU/RAM ----
+    *ws_indicator_target = None;
+    if !workspaces_list.is_empty() {
+        let count = workspaces_list.len() as f32;
+        let ws_pill_w =
+            WS_PILL_PAD_X * 2.0 + count * WS_ITEM_W + (count - 1.0).max(0.0) * WS_ITEM_GAP;
+        let ws_pill_x = left_end + PILL_GAP;
+        let item_y = pill_y + (PILL_HEIGHT - WS_ITEM_H) * 0.5;
+
+        draw_pill(pixmap, ws_pill_x, pill_y, ws_pill_w, PILL_HEIGHT, PILL_BG, PILL_BORDER);
+
+        for (i, ws) in workspaces_list.iter().enumerate() {
+            let ix = ws_pill_x + WS_PILL_PAD_X + i as f32 * (WS_ITEM_W + WS_ITEM_GAP);
+            ws_hits.push(WsHit {
+                id: ws.id,
+                x: ix,
+                y: item_y,
+                w: WS_ITEM_W,
+                h: WS_ITEM_H,
+            });
+            if ws.active {
+                *ws_indicator_target = Some(ix);
+            } else if hovered_ws == Some(ws.id) {
+                fill_rect_rounded(pixmap, ix, item_y, WS_ITEM_W, WS_ITEM_H, WS_ITEM_H * 0.5, HOVER_BG);
+            }
+        }
+
+        // Sliding gold active workspace pill.
+        if let Some(target_x) = *ws_indicator_target {
+            let draw_x = *ws_indicator_x.get_or_insert(target_x);
+            let clamped_x = draw_x.clamp(
+                ws_pill_x + WS_PILL_PAD_X,
+                ws_pill_x + ws_pill_w - WS_PILL_PAD_X - WS_ITEM_W,
+            );
+            fill_rect_rounded(
+                pixmap,
+                clamped_x,
+                item_y,
+                WS_ITEM_W,
+                WS_ITEM_H,
+                WS_ITEM_H * 0.5,
+                TEXT_GOLD,
+            );
+        } else {
+            *ws_indicator_x = None;
+        }
+
+        let ws_base = text.centered_baseline(h, WS_FONT_SIZE);
+        let mut id_buf = String::with_capacity(4);
+        for (i, ws) in workspaces_list.iter().enumerate() {
+            id_buf.clear();
+            let _ = write!(id_buf, "{}", ws.id);
+            let ix = ws_pill_x + WS_PILL_PAD_X + i as f32 * (WS_ITEM_W + WS_ITEM_GAP);
+            let tw = text.measure(&id_buf, WS_FONT_SIZE);
+            let tx = ix + (WS_ITEM_W - tw) * 0.5;
+            let color = if ws.active {
+                TEXT_DARK
+            } else if ws.windows > 0 {
+                TEXT_LIGHT
+            } else {
+                TEXT_MUTED
+            };
+            text.draw_baseline(pixmap, &id_buf, tx, ws_base, WS_FONT_SIZE, color);
+        }
+
+        left_end = ws_pill_x + ws_pill_w;
+    } else {
+        *ws_indicator_x = None;
+    }
+
+    // ---- Right pill: Clock (flush-right) ----
+    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
+    let clock_pill_w = clock_w + PILL_PAD_X * 2.0;
+    let clock_pill_x = w - PADDING_X - clock_pill_w;
+
+    draw_pill(
+        pixmap,
+        clock_pill_x,
+        pill_y,
+        clock_pill_w,
+        PILL_HEIGHT,
+        PILL_BG,
+        PILL_BORDER,
+    );
+    text.draw_centered_y(
+        pixmap,
+        clock,
+        clock_pill_x + PILL_PAD_X,
+        h,
+        CLOCK_FONT_SIZE,
+        TEXT_LIGHT,
+    );
+
+    let mut right_start = clock_pill_x;
+
+    // ---- Optional battery pill next to the clock ----
+    if let Some(bat) = battery {
+        let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
+        let charging = bat.state == "Charging";
+        let low = pct_num <= 15.0 && !charging;
+
+        let border = if low {
+            PILL_BORDER_RED
+        } else if charging {
+            PILL_BORDER_GOLD
+        } else {
+            PILL_BORDER
+        };
+        let label_color = if low { TEXT_RED } else { TEXT_LIGHT };
+
+        let icon_w = 26.0 * BATTERY_ICON_SCALE;
+        let bat_text_w = text.measure(battery_text, METRIC_FONT_SIZE);
+        let bat_pill_w = PILL_PAD_X * 2.0 + icon_w + BATTERY_TEXT_GAP + bat_text_w;
+        let bat_pill_x = clock_pill_x - PILL_GAP - bat_pill_w;
+
+        draw_pill(pixmap, bat_pill_x, pill_y, bat_pill_w, PILL_HEIGHT, PILL_BG, border);
+
+        let drawn_w = draw_battery(
+            pixmap,
+            &bat.percent,
+            &bat.state,
+            bat_pill_x + PILL_PAD_X,
+            h * 0.5,
+            BATTERY_ICON_SCALE,
+        );
+        text.draw_baseline(
+            pixmap,
+            battery_text,
+            bat_pill_x + PILL_PAD_X + drawn_w + BATTERY_TEXT_GAP,
+            baseline,
+            METRIC_FONT_SIZE,
+            label_color,
+        );
+
+        right_start = bat_pill_x;
+    }
+
+    (left_end + ISLAND_MARGIN_X, right_start - ISLAND_MARGIN_X)
 }
 
 /// How often the cat needs a new frame. Calm cats redraw less (saves CPU).
@@ -177,14 +465,59 @@ fn frame_interval(state: &State) -> Duration {
 }
 
 impl Bar {
-    /// Refreshes CPU, RAM, clock, cat state, and center island (once per second).
+    fn ws_is_animating(&self) -> bool {
+        matches!(
+            (self.ws_indicator_x, self.ws_indicator_target),
+            (Some(curr), Some(target)) if (target - curr).abs() >= 0.35
+        )
+    }
+
+    fn current_frame_interval(&self) -> Duration {
+        if self.island.is_animating() || self.ws_is_animating() {
+            ANIM_FRAME_INTERVAL
+        } else {
+            frame_interval(&self.cat_state)
+        }
+    }
+
+    fn advance_animations(&mut self, dt_secs: f32) {
+        self.island.advance(dt_secs);
+        if let (Some(curr), Some(target)) = (self.ws_indicator_x, self.ws_indicator_target) {
+            let diff = target - curr;
+            if diff.abs() < 0.35 {
+                self.ws_indicator_x = Some(target);
+            } else {
+                let factor = 1.0 - (-WS_LERP_SPEED * dt_secs.clamp(0.0, 0.1)).exp();
+                self.ws_indicator_x = Some(curr + diff * factor);
+            }
+        }
+    }
+
+    /// Refreshes CPU, RAM, battery, clock, cat state, and center island (once per second).
     fn sample_metrics(&mut self) {
         let usage = self.cpu.sample();
         self.cat_state = state_cat(usage);
         format_percent(&mut self.cpu_text, usage);
         format_percent(&mut self.ram_text, ram_percent());
+        self.battery = battery_info();
+        format_battery_text(&mut self.battery_text, self.battery.as_ref());
         self.clock_text = clock_time();
         self.island.refresh();
+    }
+
+    /// Refreshes Hyprland workspaces (polled every 250 ms for snappy feedback).
+    fn poll_workspaces(&mut self) -> bool {
+        let next = workspaces::workspaces();
+        if next != self.workspaces {
+            self.workspaces = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn hit_test_workspace(&self, x: f32, y: f32) -> Option<i32> {
+        self.ws_hits.iter().find(|h| h.contains(x, y)).map(|h| h.id)
     }
 
     /// Ensures the reusable `Pixmap` matches `(width, height)` and clears it.
@@ -216,12 +549,19 @@ impl Bar {
         };
         paint_background(pixmap);
         draw_cat(pixmap, &self.cat_state, elapsed, CAT_X, CAT_BASE_Y, CAT_SCALE);
-        let (island_min_x, island_max_x) = paint_side_text(
+        let (island_min_x, island_max_x) = paint_side_pills(
             pixmap,
             &mut self.text,
             &self.clock_text,
             &self.cpu_text,
             &self.ram_text,
+            &self.workspaces,
+            &mut self.ws_hits,
+            self.hovered_ws,
+            &mut self.ws_indicator_x,
+            &mut self.ws_indicator_target,
+            self.battery.as_ref(),
+            &self.battery_text,
         );
         self.island.draw(
             pixmap,
@@ -256,30 +596,43 @@ impl Bar {
         self.layer.commit();
     }
 
-    /// Called after every wake-up of the event loop: samples system metrics
-    /// once per second and redraws when the next frame is due.
+    /// Called after every wake-up of the event loop: polls workspaces, samples
+    /// system metrics once per second, advances animations, and redraws when due.
     fn tick(&mut self) {
         if !self.configured {
             return;
         }
-        if self.last_sample.elapsed() >= Duration::from_secs(1) {
+        let mut force_draw = false;
+        if self.last_ws_poll.elapsed() >= WORKSPACE_POLL_INTERVAL {
+            self.last_ws_poll = Instant::now();
+            if self.poll_workspaces() {
+                force_draw = true;
+            }
+        }
+        if self.last_sample.elapsed() >= METRICS_POLL_INTERVAL {
             self.last_sample = Instant::now();
             self.sample_metrics();
+            force_draw = true;
         }
-        if self.last_draw.elapsed() >= frame_interval(&self.cat_state) {
+        let draw_elapsed = self.last_draw.elapsed();
+        if force_draw || draw_elapsed >= self.current_frame_interval() {
+            self.advance_animations(draw_elapsed.as_secs_f32());
             self.last_draw = Instant::now();
             self.draw();
         }
     }
 
-    /// How long the event loop may sleep before the next frame is due.
+    /// How long the event loop may sleep before the next wake-up is due.
     fn timeout(&self) -> Duration {
         if !self.configured {
             return Duration::from_millis(100);
         }
-        let next_frame = frame_interval(&self.cat_state).saturating_sub(self.last_draw.elapsed());
-        let next_sample = Duration::from_secs(1).saturating_sub(self.last_sample.elapsed());
-        next_frame.min(next_sample)
+        let next_frame = self
+            .current_frame_interval()
+            .saturating_sub(self.last_draw.elapsed());
+        let next_ws = WORKSPACE_POLL_INTERVAL.saturating_sub(self.last_ws_poll.elapsed());
+        let next_sample = METRICS_POLL_INTERVAL.saturating_sub(self.last_sample.elapsed());
+        next_frame.min(next_ws).min(next_sample)
     }
 }
 
@@ -320,8 +673,11 @@ pub fn run() -> Result<(), String> {
     let now = Instant::now();
     let mut cpu_text = String::with_capacity(8);
     let mut ram_text = String::with_capacity(8);
+    let mut battery_text = String::with_capacity(8);
     format_percent(&mut cpu_text, 0.0);
     format_percent(&mut ram_text, ram_percent());
+    let battery = battery_info();
+    format_battery_text(&mut battery_text, battery.as_ref());
 
     let mut island = Island::new();
     island.refresh();
@@ -344,8 +700,16 @@ pub fn run() -> Result<(), String> {
         start: now,
         last_draw: now,
         last_sample: now,
+        last_ws_poll: now,
         cpu: CpuSampler::new(),
         cat_state: State::Sleeping,
+        workspaces: workspaces::workspaces(),
+        ws_hits: Vec::with_capacity(10),
+        hovered_ws: None,
+        ws_indicator_x: None,
+        ws_indicator_target: None,
+        battery,
+        battery_text,
         clock_text: clock_time(),
         cpu_text,
         ram_text,
@@ -456,14 +820,26 @@ impl PointerHandler for Bar {
                     if self.island.set_hover(Some((x, y))) {
                         needs_redraw = true;
                     }
+                    let next_ws = self.hit_test_workspace(x, y);
+                    if next_ws != self.hovered_ws {
+                        self.hovered_ws = next_ws;
+                        needs_redraw = true;
+                    }
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.island.set_hover(None) {
                         needs_redraw = true;
                     }
+                    if self.hovered_ws.take().is_some() {
+                        needs_redraw = true;
+                    }
                 }
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    if self.island.click(x, y) {
+                    if let Some(ws_id) = self.hit_test_workspace(x, y) {
+                        workspaces::switch_to(ws_id);
+                        self.poll_workspaces();
+                        needs_redraw = true;
+                    } else if self.island.click(x, y) {
                         needs_redraw = true;
                     }
                 }
@@ -471,6 +847,8 @@ impl PointerHandler for Bar {
             }
         }
         if needs_redraw && self.configured {
+            let dt = self.last_draw.elapsed().as_secs_f32();
+            self.advance_animations(dt);
             self.last_draw = Instant::now();
             self.draw();
         }
@@ -549,23 +927,23 @@ mod tests {
 
     #[test]
     fn rounded_rect_builds_expected_bounds() {
-        let path = rounded_rect(0.0, 0.0, 100.0, 40.0, RADIUS).expect("valid path");
+        let path = rounded_rect(0.0, 0.0, 100.0, 34.0, RADIUS).expect("valid path");
         let bounds = path.bounds();
         assert_eq!(bounds.left(), 0.0);
         assert_eq!(bounds.top(), 0.0);
         assert_eq!(bounds.right(), 100.0);
-        assert_eq!(bounds.bottom(), 40.0);
+        assert_eq!(bounds.bottom(), 34.0);
     }
 
     #[test]
     fn paint_background_fills_center_and_rounds_corners() {
-        let mut pixmap = Pixmap::new(100, 40).expect("valid pixmap");
+        let mut pixmap = Pixmap::new(100, HEIGHT).expect("valid pixmap");
         paint_background(&mut pixmap);
 
         let corner = pixmap.pixel(0, 0).expect("corner pixel");
         assert_eq!(corner.alpha(), 0);
 
-        let center = pixmap.pixel(50, 20).expect("center pixel");
+        let center = pixmap.pixel(50, HEIGHT / 2).expect("center pixel");
         assert_eq!(center.alpha(), BACKGROUND.3);
         assert!(center.red() > 0 && center.red() <= BACKGROUND.0);
     }
@@ -590,21 +968,450 @@ mod tests {
     }
 
     #[test]
-    fn paint_side_text_places_metrics_left_and_clock_right() {
+    fn paint_side_pills_renders_metrics_workspaces_battery_and_clock() {
         let mut renderer = TextRenderer::new().expect("embedded font");
-        let mut pixmap = Pixmap::new(1000, HEIGHT).expect("valid pixmap");
-        let (min_x, max_x) = paint_side_text(&mut pixmap, &mut renderer, "12:34", "24%", "61%");
+        let mut pixmap = Pixmap::new(1280, HEIGHT).expect("valid pixmap");
+        let ws = vec![
+            Workspace { id: 1, active: false, windows: 2 },
+            Workspace { id: 2, active: true, windows: 1 },
+            Workspace { id: 3, active: false, windows: 0 },
+        ];
+        let mut hits = Vec::new();
+        let mut ind_x = None;
+        let mut ind_target = None;
+        let bat = Battery {
+            percent: "85".to_string(),
+            state: "Discharging".to_string(),
+        };
 
-        let has_left_metrics = (66..250)
-            .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
-        let has_right_clock = (910..990)
-            .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
-        let center_empty = (350..650)
-            .all(|x| (0..HEIGHT).all(|y| pixmap.pixel(x, y).is_none_or(|p| p.alpha() == 0)));
+        let (min_x_full, max_x_full) = paint_side_pills(
+            &mut pixmap,
+            &mut renderer,
+            "21:45",
+            "24%",
+            "61%",
+            &ws,
+            &mut hits,
+            None,
+            &mut ind_x,
+            &mut ind_target,
+            Some(&bat),
+            "85%",
+        );
 
-        assert!(has_left_metrics, "expected CPU/RAM pixels next to the cat on the left");
-        assert!(has_right_clock, "expected clock pixels flush-right");
-        assert!(center_empty, "expected center reserved for the island");
-        assert!(min_x > 140.0 && max_x < 960.0 && max_x > min_x);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[1].id, 2);
+        assert_eq!(ind_target, Some(hits[1].x));
+        assert_eq!(ind_x, Some(hits[1].x));
+
+        let mut pixmap_minimal = Pixmap::new(1280, HEIGHT).expect("valid pixmap");
+        let mut empty_hits = Vec::new();
+        let (min_x_min, max_x_min) = paint_side_pills(
+            &mut pixmap_minimal,
+            &mut renderer,
+            "21:45",
+            "24%",
+            "61%",
+            &[],
+            &mut empty_hits,
+            None,
+            &mut None,
+            &mut None,
+            None,
+            "",
+        );
+
+        assert!(empty_hits.is_empty());
+        assert!(min_x_full > min_x_min, "workspaces pill should expand left bounds");
+        assert!(max_x_full < max_x_min, "battery pill should shrink right bounds");
+        assert!(max_x_full - min_x_full > 400.0);
+    }
+
+    #[test]
+    #[ignore = "manual preview generator"]
+    fn generate_preview_png() {
+        use crate::data::music::Track;
+        use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
+
+        let bar_w: u32 = 1280;
+        let pad_x: u32 = 24;
+        let canvas_w = bar_w + pad_x * 2;
+        let row_h: u32 = 70;
+        let top_pad: u32 = 18;
+        let canvas_h = top_pad * 2 + row_h * 4;
+
+        let mut canvas = Pixmap::new(canvas_w, canvas_h).unwrap();
+        let shader = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(canvas_w as f32, canvas_h as f32),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(24, 28, 42, 255)),
+                GradientStop::new(0.45, Color::from_rgba8(38, 30, 52, 255)),
+                GradientStop::new(0.75, Color::from_rgba8(52, 42, 32, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(20, 24, 34, 255)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+        .unwrap();
+        canvas.fill_rect(
+            tiny_skia::Rect::from_xywh(0.0, 0.0, canvas_w as f32, canvas_h as f32).unwrap(),
+            &Paint { shader, ..Paint::default() },
+            Transform::identity(),
+            None,
+        );
+
+        let mut text = TextRenderer::new().unwrap();
+        type Scenario<'a> = (
+            &'a str,
+            State,
+            f32,
+            &'a str,
+            &'a str,
+            i32,
+            &'a str,
+            Option<(&'a str, &'a str)>,
+            Option<Track>,
+        );
+        let scenarios: [Scenario; 4] = [
+            (
+                "Awake — playing · workspaces · battery 85%",
+                State::Awake,
+                1.2,
+                "24%",
+                "61%",
+                2,
+                "21:45",
+                Some(("85", "Discharging")),
+                Some(Track {
+                    title: "Midnight City".to_string(),
+                    artist: "M83".to_string(),
+                    playing: true,
+                    position: 112,
+                    length: 243,
+                }),
+            ),
+            (
+                "Sleeping — idle island · desktop (no battery)",
+                State::Sleeping,
+                2.5,
+                "6%",
+                "48%",
+                1,
+                "21:45",
+                None,
+                None,
+            ),
+            (
+                "Walking — paused · charging 42%",
+                State::Walking,
+                0.3,
+                "54%",
+                "72%",
+                3,
+                "21:45",
+                Some(("42", "Charging")),
+                Some(Track {
+                    title: "Resonance".to_string(),
+                    artist: "HOME".to_string(),
+                    playing: false,
+                    position: 94,
+                    length: 212,
+                }),
+            ),
+            (
+                "Agitated — compact truncated title · low battery 12%",
+                State::Agitated,
+                0.2,
+                "88%",
+                "84%",
+                4,
+                "21:45",
+                Some(("12", "Discharging")),
+                Some(Track {
+                    title: "A Very Long Synthwave Track Title That Truncates Cleanly".to_string(),
+                    artist: "Astatine Radio".to_string(),
+                    playing: true,
+                    position: 198,
+                    length: 260,
+                }),
+            ),
+        ];
+
+        for (idx, (caption, state, anim_t, cpu, ram, active_ws, clock, bat_spec, track)) in
+            scenarios.into_iter().enumerate()
+        {
+            let row_y = top_pad + idx as u32 * row_h;
+            text.draw_baseline(
+                &mut canvas,
+                caption,
+                pad_x as f32 + 4.0,
+                row_y as f32 + 13.0,
+                11.0,
+                (200, 200, 212, 220),
+            );
+
+            let ws = (1..=4)
+                .map(|id| Workspace {
+                    id,
+                    active: id == active_ws,
+                    windows: if id <= 3 { 2 } else { 0 },
+                })
+                .collect::<Vec<_>>();
+            let bat = bat_spec.map(|(p, s)| Battery {
+                percent: p.to_string(),
+                state: s.to_string(),
+            });
+            let mut bat_text = String::new();
+            format_battery_text(&mut bat_text, bat.as_ref());
+
+            let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
+            paint_background(&mut bar_pm);
+            draw_cat(&mut bar_pm, &state, anim_t, CAT_X, CAT_BASE_Y, CAT_SCALE);
+            let mut hits = Vec::new();
+            let (min_x, max_x) = paint_side_pills(
+                &mut bar_pm,
+                &mut text,
+                clock,
+                cpu,
+                ram,
+                &ws,
+                &mut hits,
+                None,
+                &mut None,
+                &mut None,
+                bat.as_ref(),
+                &bat_text,
+            );
+
+            let mut island = Island::new();
+            island.set_track(track);
+            island.snap_animations();
+            island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
+
+            canvas.draw_pixmap(
+                pad_x as i32,
+                (row_y + 20) as i32,
+                bar_pm.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        }
+
+        canvas.save_png("assets/preview.png").unwrap();
+    }
+
+    #[test]
+    #[ignore = "manual preview generator"]
+    fn generate_preview_gif() {
+        use crate::data::music::Track;
+        use std::process::Command;
+        use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
+
+        let bar_w: u32 = 960;
+        let pad_x: u32 = 20;
+        let pad_y: u32 = 20;
+        let canvas_w = bar_w + pad_x * 2;
+        let canvas_h = HEIGHT + pad_y * 2;
+
+        let fps: u32 = 30;
+        let dt = 1.0_f32 / fps as f32;
+        let total_frames: u32 = 252; // 8.4s seamless loop
+
+        let mut bg = Pixmap::new(canvas_w, canvas_h).unwrap();
+        let shader = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(canvas_w as f32, canvas_h as f32),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(24, 28, 42, 255)),
+                GradientStop::new(0.45, Color::from_rgba8(38, 30, 52, 255)),
+                GradientStop::new(0.75, Color::from_rgba8(52, 42, 32, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(20, 24, 34, 255)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+        .unwrap();
+        bg.fill_rect(
+            tiny_skia::Rect::from_xywh(0.0, 0.0, canvas_w as f32, canvas_h as f32).unwrap(),
+            &Paint { shader, ..Paint::default() },
+            Transform::identity(),
+            None,
+        );
+
+        let frames_dir = std::env::temp_dir().join("astatine_preview_gif_frames");
+        let _ = std::fs::remove_dir_all(&frames_dir);
+        std::fs::create_dir_all(&frames_dir).unwrap();
+
+        let mut text = TextRenderer::new().unwrap();
+        let mut island = Island::new();
+        let mut ws_ind_x: Option<f32> = None;
+        let mut ws_ind_target: Option<f32> = None;
+        let mut current_stage: u8 = 0;
+
+        for frame in 0..total_frames {
+            let t = frame as f32 * dt;
+
+            // Timeline: idle -> appear -> long track change -> paused track change -> disappear.
+            let (stage, cat_state, cpu, ram, bat_spec): (
+                u8,
+                State,
+                &str,
+                &str,
+                (&str, &str),
+            ) = if t < 1.1 {
+                (0, State::Sleeping, "8%", "46%", ("85", "Discharging"))
+            } else if t < 3.0 {
+                (1, State::Awake, "24%", "58%", ("85", "Discharging"))
+            } else if t < 4.9 {
+                (2, State::Walking, "54%", "71%", ("84", "Discharging"))
+            } else if t < 6.6 {
+                (3, State::Agitated, "82%", "80%", ("42", "Charging"))
+            } else {
+                (4, State::Sleeping, "8%", "46%", ("85", "Discharging"))
+            };
+
+            let active_ws = if t < 1.9 {
+                1
+            } else if t < 3.8 {
+                2
+            } else if t < 5.6 {
+                3
+            } else if t < 7.1 {
+                4
+            } else {
+                1
+            };
+
+            // Update track on stage change or once per simulated second while playing.
+            let stage_changed = stage != current_stage;
+            if stage_changed {
+                current_stage = stage;
+                let track = match stage {
+                    1 => Some(Track {
+                        title: "Midnight City".to_string(),
+                        artist: "M83".to_string(),
+                        playing: true,
+                        position: 112,
+                        length: 243,
+                    }),
+                    2 => Some(Track {
+                        title: "A Very Long Synthwave Track Title That Truncates Cleanly"
+                            .to_string(),
+                        artist: "Astatine Radio".to_string(),
+                        playing: true,
+                        position: 165,
+                        length: 260,
+                    }),
+                    3 => Some(Track {
+                        title: "Resonance".to_string(),
+                        artist: "HOME".to_string(),
+                        playing: false,
+                        position: 94,
+                        length: 212,
+                    }),
+                    _ => None,
+                };
+                island.set_track(track);
+            } else if stage == 1 && frame % fps == 0 {
+                let elapsed = (t - 1.1).max(0.0) as u64;
+                island.set_track(Some(Track {
+                    title: "Midnight City".to_string(),
+                    artist: "M83".to_string(),
+                    playing: true,
+                    position: 112 + elapsed * 18,
+                    length: 243,
+                }));
+            } else if stage == 2 && frame % fps == 0 {
+                let elapsed = (t - 3.0).max(0.0) as u64;
+                island.set_track(Some(Track {
+                    title: "A Very Long Synthwave Track Title That Truncates Cleanly"
+                        .to_string(),
+                    artist: "Astatine Radio".to_string(),
+                    playing: true,
+                    position: 165 + elapsed * 20,
+                    length: 260,
+                }));
+            }
+
+            island.advance(dt);
+            if let (Some(curr), Some(target)) = (ws_ind_x, ws_ind_target) {
+                let diff = target - curr;
+                if diff.abs() < 0.35 {
+                    ws_ind_x = Some(target);
+                } else {
+                    let factor = 1.0 - (-WS_LERP_SPEED * dt).exp();
+                    ws_ind_x = Some(curr + diff * factor);
+                }
+            }
+
+            let ws = (1..=4)
+                .map(|id| Workspace {
+                    id,
+                    active: id == active_ws,
+                    windows: if id <= 3 { 2 } else { 0 },
+                })
+                .collect::<Vec<_>>();
+            let bat = Battery {
+                percent: bat_spec.0.to_string(),
+                state: bat_spec.1.to_string(),
+            };
+            let mut bat_text = String::new();
+            format_battery_text(&mut bat_text, Some(&bat));
+
+            let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
+            paint_background(&mut bar_pm);
+            draw_cat(&mut bar_pm, &cat_state, t, CAT_X, CAT_BASE_Y, CAT_SCALE);
+            let mut hits = Vec::new();
+            let (min_x, max_x) = paint_side_pills(
+                &mut bar_pm,
+                &mut text,
+                "21:45",
+                cpu,
+                ram,
+                &ws,
+                &mut hits,
+                None,
+                &mut ws_ind_x,
+                &mut ws_ind_target,
+                Some(&bat),
+                &bat_text,
+            );
+            island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
+
+            let mut frame_pm = bg.clone();
+            frame_pm.draw_pixmap(
+                pad_x as i32,
+                pad_y as i32,
+                bar_pm.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+
+            let frame_path = frames_dir.join(format!("frame_{frame:04}.png"));
+            frame_pm.save_png(&frame_path).unwrap();
+        }
+
+        let input_pattern = frames_dir.join("frame_%04d.png");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-framerate",
+                &fps.to_string(),
+                "-i",
+                input_pattern.to_str().unwrap(),
+                "-filter_complex",
+                "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
+                "-loop",
+                "0",
+                "assets/preview.gif",
+            ])
+            .status()
+            .expect("ffmpeg must be installed to generate preview.gif");
+
+        let _ = std::fs::remove_dir_all(&frames_dir);
+        assert!(status.success(), "ffmpeg failed to encode assets/preview.gif");
     }
 }
