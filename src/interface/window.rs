@@ -3,19 +3,24 @@ use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
+    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::EventLoop,
         calloop_wayland_source::WaylandSource,
         client::{
             globals::registry_queue_init,
-            protocol::{wl_output, wl_shm, wl_surface},
+            protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
             Connection, QueueHandle,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
+    seat::{
+        pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
+        Capability, SeatHandler, SeatState,
+    },
     shell::{
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
@@ -28,6 +33,7 @@ use smithay_client_toolkit::{
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use super::cat::draw_cat;
+use super::island::Island;
 use super::pixels::rgba_to_argb;
 use super::text::TextRenderer;
 use crate::data::cat::{state_cat, State};
@@ -40,8 +46,10 @@ const HEIGHT: u32 = 40;
 const MARGIN_TOP: i32 = 8;
 const MARGIN_SIDES: i32 = 12;
 const PADDING_X: f32 = 18.0;
-const METRIC_GAP: f32 = 16.0;
+const METRICS_START_X: f32 = 66.0;
+const METRIC_GAP: f32 = 14.0;
 const LABEL_VALUE_GAP: f32 = 5.0;
+const ISLAND_MARGIN_X: f32 = 16.0;
 const RADIUS: f32 = 14.0;
 
 // ---- Cat placement: (CAT_X, CAT_BASE_Y) is where the cat's feet land ----
@@ -62,6 +70,8 @@ const TEXT_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 255); // #D4AF37
 struct Bar {
     registry_state: RegistryState,
     output_state: OutputState,
+    seat_state: SeatState,
+    pointer: Option<wl_pointer::WlPointer>,
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
@@ -69,6 +79,7 @@ struct Bar {
     height: u32,
     pixmap: Option<Pixmap>,
     text: TextRenderer,
+    island: Island,
     exit: bool,
     configured: bool,
     start: Instant,
@@ -82,8 +93,8 @@ struct Bar {
 }
 
 /// Builds the outline of a rectangle with rounded corners.
-fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let k = 0.552_284_75 * r; // constant that approximates a quarter circle
+pub(super) fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let k = 0.552_284_8 * r; // constant that approximates a quarter circle
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
@@ -119,38 +130,42 @@ fn format_percent(buf: &mut String, value: f32) {
     let _ = write!(buf, "{pct}%");
 }
 
-/// Draws the clock centered and CPU/RAM metrics right-aligned on the bar.
-fn paint_text(
+/// Draws CPU/RAM metrics next to the cat on the left and the clock flush-right.
+/// Returns the safe horizontal bounds `(min_x, max_x)` available for the center island.
+fn paint_side_text(
     pixmap: &mut Pixmap,
     text: &mut TextRenderer,
     clock: &str,
     cpu_val: &str,
     ram_val: &str,
-) {
+) -> (f32, f32) {
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
 
-    // Centered clock.
-    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
-    let clock_x = (w - clock_w) * 0.5;
-    text.draw_centered_y(pixmap, clock, clock_x, h, CLOCK_FONT_SIZE, TEXT_LIGHT);
-
-    // Right-aligned metrics: "CPU xx%"  "RAM xx%".
+    // Left metrics right next to the cat: "CPU xx%  RAM xx%".
     let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
-    let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
-    let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
     let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
     let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
+    let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
+    let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
 
-    let ram_val_x = w - PADDING_X - ram_val_w;
-    let ram_label_x = ram_val_x - LABEL_VALUE_GAP - ram_label_w;
-    let cpu_val_x = ram_label_x - METRIC_GAP - cpu_val_w;
-    let cpu_label_x = cpu_val_x - LABEL_VALUE_GAP - cpu_label_w;
+    let cpu_label_x = METRICS_START_X;
+    let cpu_val_x = cpu_label_x + cpu_label_w + LABEL_VALUE_GAP;
+    let ram_label_x = cpu_val_x + cpu_val_w + METRIC_GAP;
+    let ram_val_x = ram_label_x + ram_label_w + LABEL_VALUE_GAP;
+    let left_end = ram_val_x + ram_val_w;
 
     text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
     text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
     text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
     text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+
+    // Flush-right clock.
+    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
+    let clock_x = w - PADDING_X - clock_w;
+    text.draw_centered_y(pixmap, clock, clock_x, h, CLOCK_FONT_SIZE, TEXT_LIGHT);
+
+    (left_end + ISLAND_MARGIN_X, clock_x - ISLAND_MARGIN_X)
 }
 
 /// How often the cat needs a new frame. Calm cats redraw less (saves CPU).
@@ -162,13 +177,14 @@ fn frame_interval(state: &State) -> Duration {
 }
 
 impl Bar {
-    /// Refreshes CPU, RAM, clock, and cat state (called once per second).
+    /// Refreshes CPU, RAM, clock, cat state, and center island (once per second).
     fn sample_metrics(&mut self) {
         let usage = self.cpu.sample();
         self.cat_state = state_cat(usage);
         format_percent(&mut self.cpu_text, usage);
         format_percent(&mut self.ram_text, ram_percent());
         self.clock_text = clock_time();
+        self.island.refresh();
     }
 
     /// Ensures the reusable `Pixmap` matches `(width, height)` and clears it.
@@ -200,12 +216,20 @@ impl Bar {
         };
         paint_background(pixmap);
         draw_cat(pixmap, &self.cat_state, elapsed, CAT_X, CAT_BASE_Y, CAT_SCALE);
-        paint_text(
+        let (island_min_x, island_max_x) = paint_side_text(
             pixmap,
             &mut self.text,
             &self.clock_text,
             &self.cpu_text,
             &self.ram_text,
+        );
+        self.island.draw(
+            pixmap,
+            &mut self.text,
+            w as f32,
+            h as f32,
+            island_min_x,
+            island_max_x,
         );
 
         let stride = w as i32 * 4;
@@ -299,9 +323,14 @@ pub fn run() -> Result<(), String> {
     format_percent(&mut cpu_text, 0.0);
     format_percent(&mut ram_text, ram_percent());
 
+    let mut island = Island::new();
+    island.refresh();
+
     let mut bar = Bar {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
+        pointer: None,
         shm,
         pool,
         layer,
@@ -309,6 +338,7 @@ pub fn run() -> Result<(), String> {
         height: HEIGHT,
         pixmap: None,
         text,
+        island,
         exit: false,
         configured: false,
         start: now,
@@ -339,7 +369,7 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-// ---- Wayland boilerplate (mostly empty for now) ----
+// ---- Wayland handlers ----
 
 impl LayerShellHandler for Bar {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
@@ -365,6 +395,85 @@ impl LayerShellHandler for Bar {
         self.configured = true;
         self.last_draw = Instant::now();
         self.draw();
+    }
+}
+
+impl SeatHandler for Bar {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            match self.seat_state.get_pointer(qh, &seat) {
+                Ok(pointer) => self.pointer = Some(pointer),
+                Err(err) => eprintln!("astatine: failed to bind Wayland pointer: {err}"),
+            }
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer {
+            if let Some(pointer) = self.pointer.take() {
+                pointer.release();
+            }
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for Bar {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let mut needs_redraw = false;
+        for event in events {
+            if &event.surface != self.layer.wl_surface() {
+                continue;
+            }
+            let (x, y) = (event.position.0 as f32, event.position.1 as f32);
+            match event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if self.island.set_hover(Some((x, y))) {
+                        needs_redraw = true;
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.island.set_hover(None) {
+                        needs_redraw = true;
+                    }
+                }
+                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
+                    if self.island.click(x, y) {
+                        needs_redraw = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if needs_redraw && self.configured {
+            self.last_draw = Instant::now();
+            self.draw();
+        }
     }
 }
 
@@ -421,6 +530,8 @@ impl ShmHandler for Bar {
 
 delegate_compositor!(Bar);
 delegate_output!(Bar);
+delegate_seat!(Bar);
+delegate_pointer!(Bar);
 delegate_shm!(Bar);
 delegate_layer!(Bar);
 delegate_registry!(Bar);
@@ -429,7 +540,7 @@ impl ProvidesRegistryState for Bar {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 #[cfg(test)]
@@ -479,16 +590,21 @@ mod tests {
     }
 
     #[test]
-    fn paint_text_renders_center_and_right_regions() {
+    fn paint_side_text_places_metrics_left_and_clock_right() {
         let mut renderer = TextRenderer::new().expect("embedded font");
-        let mut pixmap = Pixmap::new(800, HEIGHT).expect("valid pixmap");
-        paint_text(&mut pixmap, &mut renderer, "12:34", "24%", "61%");
+        let mut pixmap = Pixmap::new(1000, HEIGHT).expect("valid pixmap");
+        let (min_x, max_x) = paint_side_text(&mut pixmap, &mut renderer, "12:34", "24%", "61%");
 
-        let has_center = (350..450)
+        let has_left_metrics = (66..250)
             .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
-        let has_right = (620..790)
+        let has_right_clock = (910..990)
             .any(|x| (0..HEIGHT).any(|y| pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0)));
-        assert!(has_center, "expected clock pixels in the center");
-        assert!(has_right, "expected CPU/RAM pixels on the right");
+        let center_empty = (350..650)
+            .all(|x| (0..HEIGHT).all(|y| pixmap.pixel(x, y).is_none_or(|p| p.alpha() == 0)));
+
+        assert!(has_left_metrics, "expected CPU/RAM pixels next to the cat on the left");
+        assert!(has_right_clock, "expected clock pixels flush-right");
+        assert!(center_empty, "expected center reserved for the island");
+        assert!(min_x > 140.0 && max_x < 960.0 && max_x > min_x);
     }
 }

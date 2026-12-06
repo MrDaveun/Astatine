@@ -16,11 +16,15 @@
 
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
+<p align="center">
+  <img src="assets/preview.png" alt="Prévia do Astatine" width="100%" />
+</p>
+
 ## Recursos
 
-- **Esquerda**: Gato animado que muda conforme a carga de CPU (`Sleeping`, `Awake`, `Walking`, `Agitated`)
-- **Centro**: Relógio local (`HH:MM`)
-- **Direita**: Uso de `CPU xx%` e `RAM xx%` em tempo real (atualizado a cada 1 segundo)
+- **Esquerda**: Gato animado que reage à carga de CPU (`Sleeping`, `Awake`, `Walking`, `Agitated`) ao lado das métricas `CPU xx%` e `RAM xx%`
+- **Centro**: Ilha multitarefas (atualmente com player de música MPRIS, controles anterior / play-pause / próximo, título/artista, tempo e barra de progresso; preparada para futuros modos como pesquisa)
+- **Direita**: Relógio local (`HH:MM`)
 
 ## Instalação (sem precisar instalar Rust)
 

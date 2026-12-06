@@ -16,11 +16,15 @@
 
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
+<p align="center">
+  <img src="assets/preview.png" alt="Astatine Preview" width="100%" />
+</p>
+
 ## Features
 
-- **Left**: Animated cat reacting to CPU load (`Sleeping`, `Awake`, `Walking`, `Agitated`)
-- **Center**: Local clock (`HH:MM`)
-- **Right**: Live `CPU xx%` and `RAM xx%` usage (updated every second)
+- **Left**: Animated cat reacting to CPU load (`Sleeping`, `Awake`, `Walking`, `Agitated`) paired with live `CPU xx%` and `RAM xx%` metrics
+- **Center**: Multitasking island (currently active MPRIS music player with previous / play-pause / next controls, track info, timestamp, and progress bar; structured for future modes like search)
+- **Right**: Local clock (`HH:MM`)
 
 ## Install (no Rust required)
 

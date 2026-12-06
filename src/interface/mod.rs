@@ -1,4 +1,5 @@
 pub mod cat;
+pub mod island;
 pub mod pixels;
 pub mod text;
 pub mod window;
