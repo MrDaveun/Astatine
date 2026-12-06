@@ -17,16 +17,23 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/preview.png" alt="Prévia do Astatine (v0.1.0-beta.2)" width="100%" />
+  <img src="assets/preview-v0.1.0-beta.3.gif" alt="Prévia animada do Astatine (v0.1.0-beta.3)" width="100%" />
   <br />
-  <sub>Prévia estática da tag <code>v0.1.0-beta.2</code> (nova imagem será atualizada na <code>v0.1.0-beta.3</code>)</sub>
+  <sub>Prévia animada da tag <code>v0.1.0-beta.3</code> (layout compacto em pílulas, workspaces do Hyprland e animações da ilha)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/preview.gif" alt="Prévia animada do Astatine (próxima v0.1.0-beta.3)" width="100%" />
+  <img src="assets/preview-v0.1.0-beta.3.png" alt="Prévia estática do Astatine (v0.1.0-beta.3)" width="100%" />
   <br />
-  <sub>Prévia animada renderizada direto pelo Astatine (layout compacto, workspaces e animações da ilha — próxima <code>v0.1.0-beta.3</code>)</sub>
+  <sub>Prévia estática da tag <code>v0.1.0-beta.3</code> (todos os estados do gato, ilha, workspaces e bateria)</sub>
 </p>
+
+<details>
+  <summary>Prévia anterior (<code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <img src="assets/preview-v0.1.0-beta.2.png" alt="Prévia do Astatine (v0.1.0-beta.2)" width="100%" />
+  </p>
+</details>
 
 ## Recursos
 

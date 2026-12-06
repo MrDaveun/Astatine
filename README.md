@@ -17,16 +17,23 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/preview.png" alt="Astatine Preview (v0.1.0-beta.2)" width="100%" />
+  <img src="assets/preview-v0.1.0-beta.3.gif" alt="Astatine Animated Preview (v0.1.0-beta.3)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.1.0-beta.2</code> (updated screenshot coming with <code>v0.1.0-beta.3</code>)</sub>
+  <sub>Animated preview of <code>v0.1.0-beta.3</code> (compact pill layout, Hyprland workspaces &amp; island transitions)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/preview.gif" alt="Astatine Animated Preview (upcoming v0.1.0-beta.3)" width="100%" />
+  <img src="assets/preview-v0.1.0-beta.3.png" alt="Astatine Static Preview (v0.1.0-beta.3)" width="100%" />
   <br />
-  <sub>Animated preview rendered directly with Astatine (compact layout, workspaces &amp; island transitions — upcoming <code>v0.1.0-beta.3</code>)</sub>
+  <sub>Static preview of <code>v0.1.0-beta.3</code> (all cat, island, workspace &amp; battery states)</sub>
 </p>
+
+<details>
+  <summary>Previous preview (<code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <img src="assets/preview-v0.1.0-beta.2.png" alt="Astatine Preview (v0.1.0-beta.2)" width="100%" />
+  </p>
+</details>
 
 ## Features
 

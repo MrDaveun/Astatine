@@ -1199,7 +1199,7 @@ mod tests {
             );
         }
 
-        canvas.save_png("assets/preview.png").unwrap();
+        canvas.save_png("assets/preview-v0.1.0-beta.3.png").unwrap();
     }
 
     #[test]
@@ -1406,7 +1406,7 @@ mod tests {
                 "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/preview.gif",
+                "assets/preview-v0.1.0-beta.3.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
