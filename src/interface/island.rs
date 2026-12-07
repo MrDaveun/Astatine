@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use tiny_skia::{
-    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder,
-    Pixmap, PixmapPaint, PixmapRef, Point, Rect, SpreadMode, Stroke, Transform,
+    BlendMode, Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pixmap, PixmapPaint, PixmapRef, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 use super::text::TextRenderer;
@@ -515,7 +515,12 @@ impl Island {
 
         // Decide whether there is room for the timestamp on the right.
         let text_left = next_x + BTN_SIZE + SECTION_GAP;
-        let text_right = pill_x + pill_w - ISLAND_PAD_X;
+        let art_right_pad = if has_art && pill_w > MIN_ACTIVE_WIDTH + 28.0 {
+            24.0
+        } else {
+            0.0
+        };
+        let text_right = pill_x + pill_w - ISLAND_PAD_X - art_right_pad;
         let show_time = has_time && (text_right - text_left) > time_w + SECTION_GAP + 48.0;
 
         let max_label_w = if show_time {
@@ -750,10 +755,13 @@ fn draw_art_pill(
         let Some(src) = PixmapRef::from_bytes(&art.rgba, art.width, art.height) else {
             return;
         };
-        let sx = w / art.width as f32;
-        let sy = h / art.height as f32;
-        let paint = PixmapPaint {
-            opacity: opacity.clamp(0.0, 1.0),
+        // 1) Soft aspect-preserving ambient bleed across the right region for smooth color mood.
+        let ambient_w = (w * 0.68).max(h);
+        let ambient_scale = (ambient_w / art.width as f32).max(h / art.height as f32);
+        let ambient_draw_w = art.width as f32 * ambient_scale;
+        let ambient_draw_h = art.height as f32 * ambient_scale;
+        let ambient_paint = PixmapPaint {
+            opacity: (opacity * 0.42).clamp(0.0, 1.0),
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
@@ -761,10 +769,73 @@ fn draw_art_pill(
             0,
             0,
             src,
-            &paint,
-            Transform::from_row(sx, 0.0, 0.0, sy, x, y),
+            &ambient_paint,
+            Transform::from_row(
+                ambient_scale,
+                0.0,
+                0.0,
+                ambient_scale,
+                x + w - ambient_draw_w,
+                y + (h - ambient_draw_h) * 0.5,
+            ),
             Some(&mask),
         );
+
+        // 2) Proportional blurred cover anchored on the right with a feathered left edge
+        //    so the artwork stays recognizable with zero vertical seam.
+        let scale = (h * 1.22) / art.height as f32;
+        let draw_w = art.width as f32 * scale;
+        let draw_h = art.height as f32 * scale;
+        let tile_w = draw_w.ceil().max(1.0) as u32;
+        let tile_h = h.ceil().max(1.0) as u32;
+        if let Some(mut tile) = Pixmap::new(tile_w, tile_h) {
+            tile.draw_pixmap(
+                0,
+                0,
+                src,
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                },
+                Transform::from_row(scale, 0.0, 0.0, scale, 0.0, (h - draw_h) * 0.5),
+                None,
+            );
+            if let (Some(tile_rect), Some(feather)) = (
+                Rect::from_xywh(0.0, 0.0, tile_w as f32, tile_h as f32),
+                LinearGradient::new(
+                    Point::from_xy(0.0, 0.0),
+                    Point::from_xy(tile_w as f32, 0.0),
+                    vec![
+                        GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 0)),
+                        GradientStop::new(0.42, Color::from_rgba8(255, 255, 255, 255)),
+                        GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 255)),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ),
+            ) {
+                let feather_paint = Paint {
+                    shader: feather,
+                    blend_mode: BlendMode::DestinationIn,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                tile.fill_rect(tile_rect, &feather_paint, Transform::identity(), None);
+            }
+            let paint = PixmapPaint {
+                opacity: opacity.clamp(0.0, 1.0),
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            };
+            target.draw_pixmap(
+                0,
+                0,
+                tile.as_ref(),
+                &paint,
+                Transform::from_translate(x + w - draw_w - 1.0, y),
+                Some(&mask),
+            );
+        }
     };
 
     if let Some(prev) = prev_art {
@@ -776,9 +847,9 @@ fn draw_art_pill(
         blit_art(pixmap, curr, art_ease * appear_alpha);
     }
 
-    // Horizontal gradient: opaque black behind the buttons -> translucent veil over text -> clear cover on right.
-    let btn_stop = (buttons_end_local_x / w.max(1.0)).clamp(0.18, 0.45);
-    let mid_stop = (btn_stop + 0.18).min(0.68);
+    // Horizontal gradient: pure black behind buttons -> smooth fade across title -> gentle veil on right.
+    let btn_stop = (buttons_end_local_x / w.max(1.0)).clamp(0.18, 0.44);
+    let mid_stop = (btn_stop + 0.24).min(0.72);
     if let (Some(rect), Some(shader)) = (
         Rect::from_xywh(x, y, w, h),
         LinearGradient::new(
@@ -786,10 +857,10 @@ fn draw_art_pill(
             Point::from_xy(x + w, y),
             vec![
                 GradientStop::new(0.0, Color::from_rgba8(6, 6, 8, 255)),
-                GradientStop::new(btn_stop, Color::from_rgba8(6, 6, 8, 250)),
-                GradientStop::new(mid_stop, Color::from_rgba8(6, 6, 8, 178)),
-                GradientStop::new(0.76, Color::from_rgba8(6, 6, 8, 86)),
-                GradientStop::new(1.0, Color::from_rgba8(6, 6, 8, 26)),
+                GradientStop::new(btn_stop, Color::from_rgba8(6, 6, 8, 254)),
+                GradientStop::new(mid_stop, Color::from_rgba8(6, 6, 8, 190)),
+                GradientStop::new(0.84, Color::from_rgba8(6, 6, 8, 86)),
+                GradientStop::new(1.0, Color::from_rgba8(6, 6, 8, 28)),
             ],
             SpreadMode::Pad,
             Transform::identity(),

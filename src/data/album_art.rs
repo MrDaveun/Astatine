@@ -11,9 +11,9 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-const ART_W: u32 = 128;
-const ART_H: u32 = 32;
-const BLUR_RADIUS: usize = 7;
+const ART_W: u32 = 64;
+const ART_H: u32 = 64;
+const BLUR_RADIUS: usize = 3;
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 
 /// Pre-cropped, pre-blurred RGBA album artwork ready for fast blitting.
@@ -118,7 +118,7 @@ pub fn blur_and_crop(
 
     if radius > 0 {
         let mut scratch = vec![0u8; buf.len()];
-        for _ in 0..3 {
+        for _ in 0..2 {
             box_blur_h(&buf, &mut scratch, w, h, radius);
             box_blur_v(&scratch, &mut buf, w, h, radius);
         }

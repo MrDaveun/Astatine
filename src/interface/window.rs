@@ -1328,11 +1328,13 @@ mod tests {
             island.set_colors(colors);
             island.set_track(track);
             let art = match idx {
-                0 => Some(sample_album_art(
-                    (195, 55, 165),
-                    (255, 140, 66),
-                    (82, 42, 165),
-                )),
+                0 => load_demo_cover().or_else(|| {
+                    Some(sample_album_art(
+                        (195, 55, 165),
+                        (255, 140, 66),
+                        (82, 42, 165),
+                    ))
+                }),
                 2 => Some(sample_album_art(
                     (242, 118, 152),
                     (250, 198, 110),
@@ -1476,11 +1478,13 @@ mod tests {
                 };
                 island.set_track(track);
                 let art = match stage {
-                    1 => Some(sample_album_art(
-                        (195, 55, 165),
-                        (255, 140, 66),
-                        (82, 42, 165),
-                    )),
+                    1 => load_demo_cover().or_else(|| {
+                        Some(sample_album_art(
+                            (195, 55, 165),
+                            (255, 140, 66),
+                            (82, 42, 165),
+                        ))
+                    }),
                     2 => Some(sample_album_art(
                         (42, 182, 245),
                         (122, 92, 250),
@@ -1638,6 +1642,14 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&frames_dir);
         assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0-beta.4/preview.gif");
+    }
+
+    fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {
+        let bytes = std::fs::read(
+            "public/assets/aistudio/IMG_5c60ecd9-91c9-4c33-b9d8-0f76dc2065a8_6852d213.png",
+        )
+        .ok()?;
+        crate::data::album_art::decode_and_prepare(&bytes)
     }
 
     fn sample_album_art(
