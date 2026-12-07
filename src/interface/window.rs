@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
     delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
@@ -41,7 +41,7 @@ use super::text::TextRenderer;
 use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
 use crate::data::clock::clock_time;
-use crate::data::config::{Colors, ConfigWatcher, Rgba};
+use crate::data::config::{Colors, Config, ConfigWatcher, ModulesConfig, Rgba};
 use crate::data::cpu::CpuSampler;
 use crate::data::network::{network_info, NetworkKind, NetworkStatus};
 use crate::data::ram::ram_percent;
@@ -49,8 +49,6 @@ use crate::data::workspaces::{self, Workspace};
 
 // ---- Compact bar measurements (in pixels) ----
 const HEIGHT: u32 = 34;
-const MARGIN_TOP: i32 = 6;
-const MARGIN_SIDES: i32 = 10;
 const PADDING_X: f32 = 8.0;
 const PILL_HEIGHT: f32 = 24.0;
 const PILL_PAD_X: f32 = 9.0;
@@ -67,6 +65,8 @@ const WS_ITEM_GAP: f32 = 2.0;
 const WS_PILL_PAD_X: f32 = 4.0;
 const WS_LERP_SPEED: f32 = 18.0;
 const ISLAND_MARGIN_X: f32 = 10.0;
+#[cfg(test)]
+#[cfg(test)]
 const RADIUS: f32 = 12.0;
 
 // ---- Refresh intervals ----
@@ -107,6 +107,7 @@ impl WsHit {
 /// Bar state. Holds everything the window needs.
 struct Bar {
     registry_state: RegistryState,
+    compositor: CompositorState,
     output_state: OutputState,
     seat_state: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
@@ -135,7 +136,9 @@ struct Bar {
     battery_text: String,
     network: NetworkStatus,
     config_watcher: ConfigWatcher,
+    config: Config,
     colors: Colors,
+    requested_height: u32,
     clock_text: String,
     cpu_text: String,
     ram_text: String,
@@ -205,17 +208,23 @@ fn fill_rect_rounded(
     pixmap.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
 }
 
-/// Paints the rounded, translucent bar background.
-fn paint_background(pixmap: &mut Pixmap, bg: Rgba) {
+/// Paints the rounded, translucent bar background inside the top `HEIGHT` strip.
+fn paint_background_with_radius(pixmap: &mut Pixmap, bg: Rgba, radius: f32) {
     let w = pixmap.width() as f32;
-    let h = pixmap.height() as f32;
-    let Some(path) = rounded_rect(0.0, 0.0, w, h, RADIUS) else {
+    let h = (HEIGHT as f32).min(pixmap.height() as f32);
+    let r = radius.clamp(0.0, h * 0.5);
+    let Some(path) = rounded_rect(0.0, 0.0, w, h, r) else {
         return;
     };
     let mut paint = Paint::default();
     paint.set_color_rgba8(bg.0, bg.1, bg.2, bg.3);
     paint.anti_alias = true;
     pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+}
+
+#[cfg(test)]
+fn paint_background(pixmap: &mut Pixmap, bg: Rgba) {
+    paint_background_with_radius(pixmap, bg, RADIUS);
 }
 
 /// Formats a percentage clamped to `0..=100` into `buf` without allocating.
@@ -261,65 +270,71 @@ fn paint_side_pills(
     battery: Option<&Battery>,
     battery_text: &str,
     colors: &Colors,
+    modules: &ModulesConfig,
 ) -> (f32, f32) {
     let w = pixmap.width() as f32;
-    let h = pixmap.height() as f32;
+    let h = (HEIGHT as f32).min(pixmap.height() as f32);
     let pill_y = (h - PILL_HEIGHT) * 0.5;
     ws_hits.clear();
 
-    // ---- Left pill: CPU & RAM together (right next to the cat) ----
     let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
-    let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
-    let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
-    let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
-    let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
     let divider_w = 1.0;
+    let mut left_end = if modules.cat { METRICS_PILL_X - PILL_GAP } else { PADDING_X - PILL_GAP };
 
-    let metrics_pill_w = PILL_PAD_X * 2.0
-        + cpu_label_w
-        + LABEL_VALUE_GAP
-        + cpu_val_w
-        + DIVIDER_GAP * 2.0
-        + divider_w
-        + ram_label_w
-        + LABEL_VALUE_GAP
-        + ram_val_w;
+    // ---- Left pill: CPU & RAM together ----
+    if modules.metrics {
+        let metrics_x = if modules.cat { METRICS_PILL_X } else { PADDING_X };
+        let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
+        let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
+        let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
+        let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
 
-    draw_pill(
-        pixmap,
-        METRICS_PILL_X,
-        pill_y,
-        metrics_pill_w,
-        PILL_HEIGHT,
-        colors.pill,
-        PILL_BORDER,
-    );
+        let metrics_pill_w = PILL_PAD_X * 2.0
+            + cpu_label_w
+            + LABEL_VALUE_GAP
+            + cpu_val_w
+            + DIVIDER_GAP * 2.0
+            + divider_w
+            + ram_label_w
+            + LABEL_VALUE_GAP
+            + ram_val_w;
 
-    let cpu_label_x = METRICS_PILL_X + PILL_PAD_X;
-    let cpu_val_x = cpu_label_x + cpu_label_w + LABEL_VALUE_GAP;
-    let divider_x = cpu_val_x + cpu_val_w + DIVIDER_GAP;
-    let ram_label_x = divider_x + divider_w + DIVIDER_GAP;
-    let ram_val_x = ram_label_x + ram_label_w + LABEL_VALUE_GAP;
+        draw_pill(
+            pixmap,
+            metrics_x,
+            pill_y,
+            metrics_pill_w,
+            PILL_HEIGHT,
+            colors.pill,
+            PILL_BORDER,
+        );
 
-    text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
-    text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, colors.text);
-    fill_rect_rounded(
-        pixmap,
-        divider_x,
-        pill_y + 6.5,
-        divider_w,
-        PILL_HEIGHT - 13.0,
-        0.5,
-        DIVIDER_COLOR,
-    );
-    text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
-    text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, colors.text);
+        let cpu_label_x = metrics_x + PILL_PAD_X;
+        let cpu_val_x = cpu_label_x + cpu_label_w + LABEL_VALUE_GAP;
+        let divider_x = cpu_val_x + cpu_val_w + DIVIDER_GAP;
+        let ram_label_x = divider_x + divider_w + DIVIDER_GAP;
+        let ram_val_x = ram_label_x + ram_label_w + LABEL_VALUE_GAP;
 
-    let mut left_end = METRICS_PILL_X + metrics_pill_w;
+        text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
+        text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, colors.text);
+        fill_rect_rounded(
+            pixmap,
+            divider_x,
+            pill_y + 6.5,
+            divider_w,
+            PILL_HEIGHT - 13.0,
+            0.5,
+            DIVIDER_COLOR,
+        );
+        text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
+        text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, colors.text);
 
-    // ---- Optional Hyprland workspaces pill right next to CPU/RAM ----
+        left_end = metrics_x + metrics_pill_w;
+    }
+
+    // ---- Optional Hyprland workspaces pill ----
     *ws_indicator_target = None;
-    if !workspaces_list.is_empty() {
+    if modules.workspaces && !workspaces_list.is_empty() {
         let count = workspaces_list.len() as f32;
         let ws_pill_w =
             WS_PILL_PAD_X * 2.0 + count * WS_ITEM_W + (count - 1.0).max(0.0) * WS_ITEM_GAP;
@@ -389,123 +404,177 @@ fn paint_side_pills(
     }
 
     // ---- Right pill: Clock (flush-right) ----
-    let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
-    let clock_pill_w = clock_w + PILL_PAD_X * 2.0;
-    let clock_pill_x = w - PADDING_X - clock_pill_w;
-
-    draw_pill(
-        pixmap,
-        clock_pill_x,
-        pill_y,
-        clock_pill_w,
-        PILL_HEIGHT,
-        colors.pill,
-        PILL_BORDER,
-    );
-    text.draw_centered_y(
-        pixmap,
-        clock,
-        clock_pill_x + PILL_PAD_X,
-        h,
-        CLOCK_FONT_SIZE,
-        colors.text,
-    );
-
-    // ---- Right status pill: [Network | Battery] or standalone [Network] ----
-    let net_icon_w = NETWORK_ICON_WIDTH * NETWORK_ICON_SCALE;
-    let net_alert = matches!(network.kind, NetworkKind::Offline) || network.limited;
-
-    let right_start = if let Some(bat) = battery {
-        let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
-        let charging = bat.state == "Charging";
-        let low = pct_num <= 15.0 && !charging;
-
-        let border = if low || net_alert {
-            colors.danger_border()
-        } else if charging {
-            colors.accent_border()
-        } else {
-            PILL_BORDER
-        };
-        let label_color = if low { colors.danger } else { colors.text };
-
-        let bat_icon_w = 26.0 * BATTERY_ICON_SCALE;
-        let bat_text_w = text.measure(battery_text, METRIC_FONT_SIZE);
-        let status_pill_w = PILL_PAD_X * 2.0
-            + net_icon_w
-            + DIVIDER_GAP * 2.0
-            + divider_w
-            + bat_icon_w
-            + BATTERY_TEXT_GAP
-            + bat_text_w;
-        let status_pill_x = clock_pill_x - PILL_GAP - status_pill_w;
+    let mut right_cursor = w - PADDING_X;
+    if modules.clock {
+        let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
+        let clock_pill_w = clock_w + PILL_PAD_X * 2.0;
+        let clock_pill_x = right_cursor - clock_pill_w;
 
         draw_pill(
             pixmap,
-            status_pill_x,
+            clock_pill_x,
             pill_y,
-            status_pill_w,
+            clock_pill_w,
             PILL_HEIGHT,
             colors.pill,
-            border,
+            PILL_BORDER,
         );
-
-        let net_x = status_pill_x + PILL_PAD_X;
-        let drawn_net_w =
-            draw_network_colored(pixmap, network, elapsed, net_x, h * 0.5, NETWORK_ICON_SCALE, colors);
-        let sep_x = net_x + drawn_net_w + DIVIDER_GAP;
-        fill_rect_rounded(
+        text.draw_centered_y(
             pixmap,
-            sep_x,
-            pill_y + 6.5,
-            divider_w,
-            PILL_HEIGHT - 13.0,
-            0.5,
-            DIVIDER_COLOR,
+            clock,
+            clock_pill_x + PILL_PAD_X,
+            h,
+            CLOCK_FONT_SIZE,
+            colors.text,
         );
+        right_cursor = clock_pill_x - PILL_GAP;
+    }
 
-        let bat_x = sep_x + divider_w + DIVIDER_GAP;
-        let drawn_bat_w = draw_battery_colored(
-            pixmap,
-            &bat.percent,
-            &bat.state,
-            bat_x,
-            h * 0.5,
-            BATTERY_ICON_SCALE,
-            colors.accent_rgb(),
-            colors.danger_rgb(),
-        );
-        text.draw_baseline(
-            pixmap,
-            battery_text,
-            bat_x + drawn_bat_w + BATTERY_TEXT_GAP,
-            baseline,
-            METRIC_FONT_SIZE,
-            label_color,
-        );
+    // ---- Right status pill: [Network | Battery], standalone [Network], or standalone [Battery] ----
+    let net_icon_w = NETWORK_ICON_WIDTH * NETWORK_ICON_SCALE;
+    let net_alert = matches!(network.kind, NetworkKind::Offline) || network.limited;
+    let shown_battery = if modules.battery { battery } else { None };
 
-        status_pill_x
-    } else {
-        let border = if net_alert {
-            colors.danger_border()
-        } else {
-            PILL_BORDER
-        };
-        let net_pill_w = PILL_PAD_X * 2.0 + net_icon_w;
-        let net_pill_x = clock_pill_x - PILL_GAP - net_pill_w;
+    let right_start = match (modules.network, shown_battery) {
+        (true, Some(bat)) => {
+            let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
+            let charging = bat.state == "Charging";
+            let low = pct_num <= 15.0 && !charging;
 
-        draw_pill(pixmap, net_pill_x, pill_y, net_pill_w, PILL_HEIGHT, colors.pill, border);
-        draw_network_colored(
-            pixmap,
-            network,
-            elapsed,
-            net_pill_x + PILL_PAD_X,
-            h * 0.5,
-            NETWORK_ICON_SCALE,
-            colors,
-        );
+            let border = if low || net_alert {
+                colors.danger_border()
+            } else if charging {
+                colors.accent_border()
+            } else {
+                PILL_BORDER
+            };
+            let label_color = if low { colors.danger } else { colors.text };
 
-        net_pill_x
+            let bat_icon_w = 26.0 * BATTERY_ICON_SCALE;
+            let bat_text_w = text.measure(battery_text, METRIC_FONT_SIZE);
+            let status_pill_w = PILL_PAD_X * 2.0
+                + net_icon_w
+                + DIVIDER_GAP * 2.0
+                + divider_w
+                + bat_icon_w
+                + BATTERY_TEXT_GAP
+                + bat_text_w;
+            let status_pill_x = right_cursor - status_pill_w;
+
+            draw_pill(
+                pixmap,
+                status_pill_x,
+                pill_y,
+                status_pill_w,
+                PILL_HEIGHT,
+                colors.pill,
+                border,
+            );
+
+            let net_x = status_pill_x + PILL_PAD_X;
+            let drawn_net_w = draw_network_colored(
+                pixmap,
+                network,
+                elapsed,
+                net_x,
+                h * 0.5,
+                NETWORK_ICON_SCALE,
+                colors,
+            );
+            let sep_x = net_x + drawn_net_w + DIVIDER_GAP;
+            fill_rect_rounded(
+                pixmap,
+                sep_x,
+                pill_y + 6.5,
+                divider_w,
+                PILL_HEIGHT - 13.0,
+                0.5,
+                DIVIDER_COLOR,
+            );
+
+            let bat_x = sep_x + divider_w + DIVIDER_GAP;
+            let drawn_bat_w = draw_battery_colored(
+                pixmap,
+                &bat.percent,
+                &bat.state,
+                bat_x,
+                h * 0.5,
+                BATTERY_ICON_SCALE,
+                colors.accent_rgb(),
+                colors.danger_rgb(),
+            );
+            text.draw_baseline(
+                pixmap,
+                battery_text,
+                bat_x + drawn_bat_w + BATTERY_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                label_color,
+            );
+
+            status_pill_x
+        }
+        (true, None) => {
+            let border = if net_alert {
+                colors.danger_border()
+            } else {
+                PILL_BORDER
+            };
+            let net_pill_w = PILL_PAD_X * 2.0 + net_icon_w;
+            let net_pill_x = right_cursor - net_pill_w;
+
+            draw_pill(pixmap, net_pill_x, pill_y, net_pill_w, PILL_HEIGHT, colors.pill, border);
+            draw_network_colored(
+                pixmap,
+                network,
+                elapsed,
+                net_pill_x + PILL_PAD_X,
+                h * 0.5,
+                NETWORK_ICON_SCALE,
+                colors,
+            );
+
+            net_pill_x
+        }
+        (false, Some(bat)) => {
+            let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
+            let charging = bat.state == "Charging";
+            let low = pct_num <= 15.0 && !charging;
+            let border = if low {
+                colors.danger_border()
+            } else if charging {
+                colors.accent_border()
+            } else {
+                PILL_BORDER
+            };
+            let label_color = if low { colors.danger } else { colors.text };
+            let bat_icon_w = 26.0 * BATTERY_ICON_SCALE;
+            let bat_text_w = text.measure(battery_text, METRIC_FONT_SIZE);
+            let bat_pill_w = PILL_PAD_X * 2.0 + bat_icon_w + BATTERY_TEXT_GAP + bat_text_w;
+            let bat_pill_x = right_cursor - bat_pill_w;
+
+            draw_pill(pixmap, bat_pill_x, pill_y, bat_pill_w, PILL_HEIGHT, colors.pill, border);
+            let drawn_bat_w = draw_battery_colored(
+                pixmap,
+                &bat.percent,
+                &bat.state,
+                bat_pill_x + PILL_PAD_X,
+                h * 0.5,
+                BATTERY_ICON_SCALE,
+                colors.accent_rgb(),
+                colors.danger_rgb(),
+            );
+            text.draw_baseline(
+                pixmap,
+                battery_text,
+                bat_pill_x + PILL_PAD_X + drawn_bat_w + BATTERY_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                label_color,
+            );
+            bat_pill_x
+        }
+        (false, None) => right_cursor + PILL_GAP,
     };
 
     (left_end + ISLAND_MARGIN_X, right_start - ISLAND_MARGIN_X)
@@ -535,17 +604,53 @@ impl Bar {
         }
     }
 
+    fn sync_surface_height(&mut self) {
+        let needed = if self.config.modules.island {
+            self.island.required_surface_height(HEIGHT)
+        } else {
+            HEIGHT
+        };
+        if needed != self.requested_height {
+            self.requested_height = needed;
+            self.layer.set_size(0, needed);
+            self.layer.commit();
+        }
+    }
+
+    fn apply_config(&mut self, cfg: Config) {
+        let geom_changed = cfg.bar.margin_top != self.config.bar.margin_top
+            || cfg.bar.margin_sides != self.config.bar.margin_sides;
+        self.config = cfg;
+        self.colors = cfg.colors;
+        self.island.set_colors(cfg.colors);
+        self.island.set_config(cfg.island, cfg.animations);
+        if geom_changed {
+            self.layer
+                .set_margin(cfg.bar.margin_top, cfg.bar.margin_sides, 0, cfg.bar.margin_sides);
+            self.layer
+                .set_exclusive_zone(HEIGHT as i32 + cfg.bar.margin_top);
+            self.layer.commit();
+        }
+        self.sync_surface_height();
+    }
+
     fn advance_animations(&mut self, dt_secs: f32) {
         self.island.advance(dt_secs);
         if let (Some(curr), Some(target)) = (self.ws_indicator_x, self.ws_indicator_target) {
-            let diff = target - curr;
-            if diff.abs() < 0.35 {
+            if !self.config.animations.enabled {
                 self.ws_indicator_x = Some(target);
             } else {
-                let factor = 1.0 - (-WS_LERP_SPEED * dt_secs.clamp(0.0, 0.1)).exp();
-                self.ws_indicator_x = Some(curr + diff * factor);
+                let diff = target - curr;
+                if diff.abs() < 0.35 {
+                    self.ws_indicator_x = Some(target);
+                } else {
+                    let dt = dt_secs.clamp(0.0, 0.1) * self.config.animations.speed.clamp(0.25, 3.0);
+                    let factor = 1.0 - (-WS_LERP_SPEED * dt).exp();
+                    self.ws_indicator_x = Some(curr + diff * factor);
+                }
             }
         }
+        self.sync_surface_height();
     }
 
     /// Refreshes CPU, RAM, battery, clock, cat state, and center island (once per second).
@@ -558,11 +663,12 @@ impl Bar {
         format_battery_text(&mut self.battery_text, self.battery.as_ref());
         self.network = network_info();
         if let Some(cfg) = self.config_watcher.reload_if_changed() {
-            self.colors = cfg.colors;
-            self.island.set_colors(cfg.colors);
+            self.apply_config(cfg);
         }
         self.clock_text = clock_time();
-        self.island.refresh();
+        if self.config.modules.island {
+            self.island.refresh();
+        }
     }
 
     /// Refreshes Hyprland workspaces (polled every 250 ms for snappy feedback).
@@ -607,16 +713,18 @@ impl Bar {
         let Some(pixmap) = self.pixmap.as_mut() else {
             return;
         };
-        paint_background(pixmap, self.colors.background);
-        draw_cat_colored(
-            pixmap,
-            &self.cat_state,
-            elapsed,
-            CAT_X,
-            CAT_BASE_Y,
-            CAT_SCALE,
-            self.colors.accent_rgb(),
-        );
+        paint_background_with_radius(pixmap, self.colors.background, self.config.bar.radius as f32);
+        if self.config.modules.cat {
+            draw_cat_colored(
+                pixmap,
+                &self.cat_state,
+                elapsed,
+                CAT_X,
+                CAT_BASE_Y,
+                CAT_SCALE,
+                self.colors.accent_rgb(),
+            );
+        }
         let (island_min_x, island_max_x) = paint_side_pills(
             pixmap,
             &mut self.text,
@@ -633,15 +741,18 @@ impl Bar {
             self.battery.as_ref(),
             &self.battery_text,
             &self.colors,
+            &self.config.modules,
         );
-        self.island.draw(
-            pixmap,
-            &mut self.text,
-            w as f32,
-            h as f32,
-            island_min_x,
-            island_max_x,
-        );
+        if self.config.modules.island {
+            self.island.draw(
+                pixmap,
+                &mut self.text,
+                w as f32,
+                HEIGHT as f32,
+                island_min_x,
+                island_max_x,
+            );
+        }
 
         let stride = w as i32 * 4;
         let (buffer, canvas) = match self.pool.create_buffer(
@@ -659,6 +770,24 @@ impl Bar {
         rgba_to_argb(pixmap.data(), canvas);
 
         let surface = self.layer.wl_surface();
+        // Keep transparent areas beside the expanded music card click-through to windows below.
+        if h > HEIGHT {
+            if let Ok(region) = Region::new(&self.compositor) {
+                region.add(0, 0, w as i32, HEIGHT as i32);
+                if self.config.modules.island {
+                    if let Some((rx, ry, rw, rh, _)) = self.island.expanded_rect() {
+                        let ix = (rx.floor() as i32 - 2).max(0);
+                        let iy = ry.floor() as i32;
+                        let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
+                        let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
+                        region.add(ix, iy, iw, ih);
+                    }
+                }
+                surface.set_input_region(Some(region.wl_region()));
+            }
+        } else {
+            surface.set_input_region(None);
+        }
         surface.damage_buffer(0, 0, w as i32, h as i32);
         if let Err(err) = buffer.attach_to(surface) {
             eprintln!("astatine: failed to attach Wayland buffer: {err}");
@@ -731,17 +860,33 @@ pub fn run() -> Result<(), String> {
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("astatine"), None);
 
+    let config_watcher = ConfigWatcher::load_and_init();
+    let config = config_watcher.config();
+    let colors = config.colors;
+
+    let mut island = Island::new();
+    island.set_colors(colors);
+    island.set_config(config.island, config.animations);
+    if config.modules.island {
+        island.refresh();
+    }
+    let initial_height = if config.modules.island {
+        island.required_surface_height(HEIGHT)
+    } else {
+        HEIGHT
+    };
+
     // Stuck to the top and stretched across; width 0 = "use the screen's".
     layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, HEIGHT);
+    layer.set_size(0, initial_height);
     // Margin order: top, right, bottom, left.
-    layer.set_margin(MARGIN_TOP, MARGIN_SIDES, 0, MARGIN_SIDES);
-    // Reserve space so windows don't end up under the bar.
-    layer.set_exclusive_zone(HEIGHT as i32 + MARGIN_TOP);
+    layer.set_margin(config.bar.margin_top, config.bar.margin_sides, 0, config.bar.margin_sides);
+    // Reserve space for the compact bar only so expanded cards float over windows.
+    layer.set_exclusive_zone(HEIGHT as i32 + config.bar.margin_top);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
 
-    let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm)
+    let pool = SlotPool::new(1920 * (HEIGHT as usize + 64) * 4, &shm)
         .map_err(|err| format!("failed to create shared memory pool: {err}"))?;
 
     let now = Instant::now();
@@ -753,15 +898,9 @@ pub fn run() -> Result<(), String> {
     let battery = battery_info();
     format_battery_text(&mut battery_text, battery.as_ref());
 
-    let config_watcher = ConfigWatcher::load_and_init();
-    let colors = config_watcher.config().colors;
-
-    let mut island = Island::new();
-    island.set_colors(colors);
-    island.refresh();
-
     let mut bar = Bar {
         registry_state: RegistryState::new(&globals),
+        compositor,
         output_state: OutputState::new(&globals, &qh),
         seat_state: SeatState::new(&globals, &qh),
         pointer: None,
@@ -769,7 +908,7 @@ pub fn run() -> Result<(), String> {
         pool,
         layer,
         width: 1920,
-        height: HEIGHT,
+        height: initial_height,
         pixmap: None,
         text,
         island,
@@ -790,7 +929,9 @@ pub fn run() -> Result<(), String> {
         battery_text,
         network: network_info(),
         config_watcher,
+        config,
         colors,
+        requested_height: initial_height,
         clock_text: clock_time(),
         cpu_text,
         ram_text,
@@ -1072,6 +1213,7 @@ mod tests {
             vpn: true,
         };
         let colors = Colors::default();
+        let mods = ModulesConfig::default();
         let (min_x_full, max_x_full) = paint_side_pills(
             &mut pixmap,
             &mut renderer,
@@ -1088,6 +1230,7 @@ mod tests {
             Some(&bat),
             "85%",
             &colors,
+            &mods,
         );
 
         assert_eq!(hits.len(), 3);
@@ -1117,6 +1260,7 @@ mod tests {
             None,
             "",
             &colors,
+            &mods,
         );
 
         assert!(empty_hits.is_empty());
@@ -1128,41 +1272,277 @@ mod tests {
         assert!(max_x_full - min_x_full > 400.0);
     }
 
-    #[test]
-    #[ignore = "manual preview generator"]
-    fn generate_preview_png() {
-        use crate::data::music::Track;
-        use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
+    /// Generates a rich wallpaper with crisp geometric ribbons, radial color accents,
+    /// and subtle texture lines so the simulated Hyprland glass blur behind the bar
+    /// is unmistakably visible.
+    fn build_preview_wallpaper(w: u32, h: u32) -> Pixmap {
+        use tiny_skia::{Color, GradientStop, LinearGradient, Point, RadialGradient, SpreadMode};
 
-        let bar_w: u32 = 1280;
-        let pad_x: u32 = 24;
-        let canvas_w = bar_w + pad_x * 2;
-        let row_h: u32 = 70;
-        let top_pad: u32 = 18;
-        let canvas_h = top_pad * 2 + row_h * 4;
+        let mut pm = Pixmap::new(w, h).unwrap();
+        let (wf, hf) = (w as f32, h as f32);
 
-        let mut canvas = Pixmap::new(canvas_w, canvas_h).unwrap();
-        let shader = LinearGradient::new(
+        let base = LinearGradient::new(
             Point::from_xy(0.0, 0.0),
-            Point::from_xy(canvas_w as f32, canvas_h as f32),
+            Point::from_xy(wf, hf),
             vec![
-                GradientStop::new(0.0, Color::from_rgba8(24, 28, 42, 255)),
-                GradientStop::new(0.45, Color::from_rgba8(38, 30, 52, 255)),
-                GradientStop::new(0.75, Color::from_rgba8(52, 42, 32, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(20, 24, 34, 255)),
+                GradientStop::new(0.0, Color::from_rgba8(18, 24, 44, 255)),
+                GradientStop::new(0.35, Color::from_rgba8(44, 28, 66, 255)),
+                GradientStop::new(0.70, Color::from_rgba8(68, 42, 48, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(16, 28, 42, 255)),
             ],
             SpreadMode::Pad,
             Transform::identity(),
         )
         .unwrap();
-        canvas.fill_rect(
-            tiny_skia::Rect::from_xywh(0.0, 0.0, canvas_w as f32, canvas_h as f32).unwrap(),
-            &Paint { shader, ..Paint::default() },
+        pm.fill_rect(
+            tiny_skia::Rect::from_xywh(0.0, 0.0, wf, hf).unwrap(),
+            &Paint {
+                shader: base,
+                ..Paint::default()
+            },
             Transform::identity(),
             None,
         );
 
+        // Glowing color orbs placed to intersect the translucent floating bar.
+        let orbs: [(f32, f32, f32, (u8, u8, u8, u8)); 5] = [
+            (0.14, 0.32, 0.22, (240, 178, 68, 125)),
+            (0.38, 0.58, 0.24, (96, 155, 255, 118)),
+            (0.60, 0.30, 0.22, (226, 98, 185, 115)),
+            (0.84, 0.45, 0.23, (58, 212, 168, 115)),
+            (0.50, 0.85, 0.26, (255, 130, 88, 90)),
+        ];
+        for (ox, oy, or, c) in orbs {
+            let cx = wf * ox;
+            let cy = hf * oy;
+            let r = wf.max(hf) * or;
+            if let Some(rg) = RadialGradient::new(
+                Point::from_xy(cx, cy),
+                Point::from_xy(cx, cy),
+                r,
+                vec![
+                    GradientStop::new(0.0, Color::from_rgba8(c.0, c.1, c.2, c.3)),
+                    GradientStop::new(0.55, Color::from_rgba8(c.0, c.1, c.2, c.3 / 3)),
+                    GradientStop::new(1.0, Color::from_rgba8(c.0, c.1, c.2, 0)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                pm.fill_rect(
+                    tiny_skia::Rect::from_xywh(0.0, 0.0, wf, hf).unwrap(),
+                    &Paint {
+                        shader: rg,
+                        ..Paint::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+
+        // Crisp diagonal light bands so blurred vs unblurred regions contrast clearly.
+        let bands: [(f32, f32, (u8, u8, u8, u8)); 6] = [
+            (0.08, 14.0, (255, 224, 140, 58)),
+            (0.26, 9.0, (130, 195, 255, 54)),
+            (0.45, 16.0, (235, 150, 255, 48)),
+            (0.64, 10.0, (255, 165, 130, 54)),
+            (0.79, 13.0, (110, 240, 200, 54)),
+            (0.93, 8.0, (255, 255, 255, 44)),
+        ];
+        for (start_frac, thickness, color) in bands {
+            let sx = wf * start_frac;
+            let shift = hf * 0.42;
+            let mut pb = PathBuilder::new();
+            pb.move_to(sx, 0.0);
+            pb.line_to(sx + thickness, 0.0);
+            pb.line_to(sx + thickness - shift, hf);
+            pb.line_to(sx - shift, hf);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let mut p = Paint::default();
+                p.set_color_rgba8(color.0, color.1, color.2, color.3);
+                p.anti_alias = true;
+                pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+
+        // Subtle crisp architectural grid dots behind the bar to showcase optical diffusion.
+        let mut dot_paint = Paint::default();
+        dot_paint.set_color_rgba8(255, 255, 255, 48);
+        dot_paint.anti_alias = true;
+        let step = 28u32;
+        for gy in (12..h).step_by(step as usize) {
+            for gx in (12..w).step_by(step as usize) {
+                if let Some(circle) = PathBuilder::from_circle(gx as f32, gy as f32, 1.35) {
+                    pm.fill_path(&circle, &dot_paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+
+        pm
+    }
+
+    /// Fast 3-pass separable box blur approximating a Gaussian frosted-glass backdrop blur.
+    fn blur_pixmap_copy(src: &Pixmap, radius: usize) -> Pixmap {
+        let w = src.width() as usize;
+        let h = src.height() as usize;
+        let mut buf = src.data().to_vec();
+        let mut tmp = vec![0u8; buf.len()];
+        let win = (radius * 2 + 1) as u32;
+
+        for _ in 0..3 {
+            // Horizontal pass.
+            for y in 0..h {
+                let row = y * w * 4;
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                for k in -(radius as isize)..=(radius as isize) {
+                    let cx = k.clamp(0, w as isize - 1) as usize;
+                    let i = row + cx * 4;
+                    sr += buf[i] as u32;
+                    sg += buf[i + 1] as u32;
+                    sb += buf[i + 2] as u32;
+                }
+                for x in 0..w {
+                    let out = row + x * 4;
+                    tmp[out] = (sr / win) as u8;
+                    tmp[out + 1] = (sg / win) as u8;
+                    tmp[out + 2] = (sb / win) as u8;
+                    tmp[out + 3] = 255;
+
+                    let rem_x = (x as isize - radius as isize).clamp(0, w as isize - 1) as usize;
+                    let add_x = (x as isize + radius as isize + 1).clamp(0, w as isize - 1) as usize;
+                    let ri = row + rem_x * 4;
+                    let ai = row + add_x * 4;
+                    sr = sr + buf[ai] as u32 - buf[ri] as u32;
+                    sg = sg + buf[ai + 1] as u32 - buf[ri + 1] as u32;
+                    sb = sb + buf[ai + 2] as u32 - buf[ri + 2] as u32;
+                }
+            }
+            // Vertical pass.
+            for x in 0..w {
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                for k in -(radius as isize)..=(radius as isize) {
+                    let cy = k.clamp(0, h as isize - 1) as usize;
+                    let i = (cy * w + x) * 4;
+                    sr += tmp[i] as u32;
+                    sg += tmp[i + 1] as u32;
+                    sb += tmp[i + 2] as u32;
+                }
+                for y in 0..h {
+                    let out = (y * w + x) * 4;
+                    buf[out] = (sr / win) as u8;
+                    buf[out + 1] = (sg / win) as u8;
+                    buf[out + 2] = (sb / win) as u8;
+                    buf[out + 3] = 255;
+
+                    let rem_y = (y as isize - radius as isize).clamp(0, h as isize - 1) as usize;
+                    let add_y = (y as isize + radius as isize + 1).clamp(0, h as isize - 1) as usize;
+                    let ri = (rem_y * w + x) * 4;
+                    let ai = (add_y * w + x) * 4;
+                    sr = sr + tmp[ai] as u32 - tmp[ri] as u32;
+                    sg = sg + tmp[ai + 1] as u32 - tmp[ri + 1] as u32;
+                    sb = sb + tmp[ai + 2] as u32 - tmp[ri + 2] as u32;
+                }
+            }
+        }
+
+        let mut out = Pixmap::new(src.width(), src.height()).unwrap();
+        out.data_mut().copy_from_slice(&buf);
+        out
+    }
+
+    /// Composites a translucent bar (and optional expanded rectangular music card) onto `canvas`
+    /// using a pre-blurred wallpaper copy to simulate Hyprland `layerrule = blur, astatine`.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_with_backdrop_blur(
+        canvas: &mut Pixmap,
+        blurred_bg: &Pixmap,
+        bar_pm: &Pixmap,
+        dst_x: i32,
+        dst_y: i32,
+        bar_w: u32,
+        bar_h: u32,
+        bar_radius: f32,
+        expanded_card: Option<(f32, f32, f32, f32, f32)>,
+    ) {
+        let fx = dst_x as f32;
+        let fy = dst_y as f32;
+
+        // Soft ambient drop shadow beneath the floating bar.
+        if let Some(shadow) = rounded_rect(fx + 2.0, fy + 4.0, bar_w as f32 - 4.0, bar_h as f32, bar_radius) {
+            let mut sp = Paint::default();
+            sp.set_color_rgba8(0, 0, 0, 72);
+            sp.anti_alias = true;
+            canvas.fill_path(&shadow, &sp, FillRule::Winding, Transform::identity(), None);
+        }
+
+        // Clipped frosted-glass backdrop inside the floating bar + any expanded card.
+        if let Some(mut mask) = tiny_skia::Mask::new(canvas.width(), canvas.height()) {
+            if let Some(bar_path) = rounded_rect(fx, fy, bar_w as f32, bar_h as f32, bar_radius) {
+                mask.fill_path(&bar_path, FillRule::Winding, true, Transform::identity());
+            }
+            if let Some((cx, cy, cw, ch, cr)) = expanded_card {
+                if let Some(card_path) = rounded_rect(fx + cx, fy + cy, cw, ch, cr) {
+                    mask.fill_path(&card_path, FillRule::Winding, true, Transform::identity());
+                }
+            }
+            canvas.draw_pixmap(
+                0,
+                0,
+                blurred_bg.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                Transform::identity(),
+                Some(&mask),
+            );
+        }
+
+        // Subtle glass rim highlight around the outer floating bar (drawn underneath expanded cards).
+        if let Some(bar_path) =
+            rounded_rect(fx + 0.5, fy + 0.5, bar_w as f32 - 1.0, bar_h as f32 - 1.0, bar_radius)
+        {
+            let mut hp = Paint::default();
+            hp.set_color_rgba8(255, 255, 255, 28);
+            hp.anti_alias = true;
+            let stroke = Stroke {
+                width: 1.0,
+                ..Stroke::default()
+            };
+            canvas.stroke_path(&bar_path, &hp, &stroke, Transform::identity(), None);
+        }
+
+        // Actual translucent bar + widgets + expanded island.
+        canvas.draw_pixmap(
+            dst_x,
+            dst_y,
+            bar_pm.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+
+    #[test]
+    #[ignore = "manual preview generator"]
+    fn generate_preview_png() {
+        use crate::data::music::Track;
+
+        let bar_w: u32 = 1280;
+        let pad_x: u32 = 24;
+        let canvas_w = bar_w + pad_x * 2;
+        let row_heights: [u32; 4] = [132, 74, 132, 78];
+        let top_pad: u32 = 18;
+        let canvas_h = top_pad * 2 + row_heights.iter().sum::<u32>();
+
+        let mut canvas = build_preview_wallpaper(canvas_w, canvas_h);
+        let blurred_bg = blur_pixmap_copy(&canvas, 11);
+
         let mut text = TextRenderer::new().unwrap();
+        let mods = ModulesConfig::default();
+
         type Scenario<'a> = (
             &'a str,
             State,
@@ -1173,10 +1553,11 @@ mod tests {
             &'a str,
             Option<(&'a str, &'a str)>,
             Option<Track>,
+            bool, // expanded rectangular music card
         );
         let scenarios: [Scenario; 4] = [
             (
-                "gold (default) — Awake · playing · Wi-Fi + VPN · battery 85%",
+                "gold (default) — Expanded rectangular card · blurred Octocat cover · simulated Hyprland glass blur",
                 State::Awake,
                 1.2,
                 "24%",
@@ -1191,9 +1572,10 @@ mod tests {
                     position: 112,
                     length: 243,
                 }),
+                true,
             ),
             (
-                "tokyo-night — Sleeping · idle · desktop standalone Ethernet pill",
+                "tokyo-night — Sleeping · idle · desktop standalone Ethernet pill · frosted glass backdrop",
                 State::Sleeping,
                 2.5,
                 "6%",
@@ -1202,9 +1584,10 @@ mod tests {
                 "21:45",
                 None,
                 None,
+                false,
             ),
             (
-                "catppuccin — Walking · paused · Wi-Fi fair · charging 42%",
+                "catppuccin — Expanded paused card · blurred warm cover · Wi-Fi fair · charging 42%",
                 State::Walking,
                 0.3,
                 "54%",
@@ -1219,9 +1602,10 @@ mod tests {
                     position: 94,
                     length: 212,
                 }),
+                true,
             ),
             (
-                "emerald — Agitated · truncated title · offline · low battery 12%",
+                "emerald — Compact pill · truncated title · offline · low battery 12%",
                 State::Agitated,
                 0.2,
                 "88%",
@@ -1236,20 +1620,21 @@ mod tests {
                     position: 198,
                     length: 260,
                 }),
+                false,
             ),
         ];
 
-        for (idx, (caption, state, anim_t, cpu, ram, active_ws, clock, bat_spec, track)) in
+        let mut row_y = top_pad;
+        for (idx, (caption, state, anim_t, cpu, ram, active_ws, clock, bat_spec, track, expanded)) in
             scenarios.into_iter().enumerate()
         {
-            let row_y = top_pad + idx as u32 * row_h;
             text.draw_baseline(
                 &mut canvas,
                 caption,
                 pad_x as f32 + 4.0,
                 row_y as f32 + 13.0,
                 11.0,
-                (200, 200, 212, 220),
+                (232, 234, 244, 235),
             );
 
             let ws = (1..=4)
@@ -1272,8 +1657,37 @@ mod tests {
                 3 => Colors::preset("emerald").unwrap(),
                 _ => Colors::default(),
             };
-            let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
-            paint_background(&mut bar_pm, colors.background);
+
+            let mut island = Island::new();
+            island.set_colors(colors);
+            island.set_track(track);
+            let art = match idx {
+                0 => load_demo_cover().or_else(|| {
+                    Some(sample_album_art(
+                        (195, 55, 165),
+                        (255, 140, 66),
+                        (82, 42, 165),
+                    ))
+                }),
+                2 => Some(sample_album_art(
+                    (242, 118, 152),
+                    (250, 198, 110),
+                    (118, 72, 178),
+                )),
+                3 => Some(sample_album_art(
+                    (28, 195, 170),
+                    (46, 120, 235),
+                    (125, 52, 196),
+                )),
+                _ => None,
+            };
+            island.set_art(art);
+            island.set_expanded(expanded);
+            island.snap_animations();
+
+            let surf_h = island.required_surface_height(HEIGHT);
+            let mut bar_pm = Pixmap::new(bar_w, surf_h).unwrap();
+            paint_background_with_radius(&mut bar_pm, colors.background, RADIUS);
             draw_cat_colored(
                 &mut bar_pm,
                 &state,
@@ -1322,47 +1736,26 @@ mod tests {
                 bat.as_ref(),
                 &bat_text,
                 &colors,
+                &mods,
             );
-
-            let mut island = Island::new();
-            island.set_colors(colors);
-            island.set_track(track);
-            let art = match idx {
-                0 => load_demo_cover().or_else(|| {
-                    Some(sample_album_art(
-                        (195, 55, 165),
-                        (255, 140, 66),
-                        (82, 42, 165),
-                    ))
-                }),
-                2 => Some(sample_album_art(
-                    (242, 118, 152),
-                    (250, 198, 110),
-                    (118, 72, 178),
-                )),
-                3 => Some(sample_album_art(
-                    (28, 195, 170),
-                    (46, 120, 235),
-                    (125, 52, 196),
-                )),
-                _ => None,
-            };
-            island.set_art(art);
-            island.snap_animations();
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
 
-            canvas.draw_pixmap(
+            composite_with_backdrop_blur(
+                &mut canvas,
+                &blurred_bg,
+                &bar_pm,
                 pad_x as i32,
                 (row_y + 20) as i32,
-                bar_pm.as_ref(),
-                &tiny_skia::PixmapPaint::default(),
-                Transform::identity(),
-                None,
+                bar_w,
+                HEIGHT,
+                RADIUS,
+                island.expanded_rect(),
             );
+            row_y += row_heights[idx];
         }
 
-        std::fs::create_dir_all("assets/v0.1.0-beta.4").unwrap();
-        canvas.save_png("assets/v0.1.0-beta.4/preview.png").unwrap();
+        std::fs::create_dir_all("assets/v0.1.0-beta.5").unwrap();
+        canvas.save_png("assets/v0.1.0-beta.5/preview.png").unwrap();
     }
 
     #[test]
@@ -1370,151 +1763,155 @@ mod tests {
     fn generate_preview_gif() {
         use crate::data::music::Track;
         use std::process::Command;
-        use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
 
         let bar_w: u32 = 1040;
         let pad_x: u32 = 20;
-        let pad_y: u32 = 20;
+        let pad_top: u32 = 18;
+        let pad_bottom: u32 = 22;
+        let surf_h: u32 = 96;
         let canvas_w = bar_w + pad_x * 2;
-        let canvas_h = HEIGHT + pad_y * 2;
+        let canvas_h = pad_top + surf_h + pad_bottom;
 
         let fps: u32 = 30;
         let dt = 1.0_f32 / fps as f32;
-        let total_frames: u32 = 252; // 8.4s seamless loop
+        let total_frames: u32 = 276; // 9.2s seamless loop
 
-        let mut bg = Pixmap::new(canvas_w, canvas_h).unwrap();
-        let shader = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(canvas_w as f32, canvas_h as f32),
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(24, 28, 42, 255)),
-                GradientStop::new(0.45, Color::from_rgba8(38, 30, 52, 255)),
-                GradientStop::new(0.75, Color::from_rgba8(52, 42, 32, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(20, 24, 34, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        bg.fill_rect(
-            tiny_skia::Rect::from_xywh(0.0, 0.0, canvas_w as f32, canvas_h as f32).unwrap(),
-            &Paint { shader, ..Paint::default() },
-            Transform::identity(),
-            None,
-        );
+        let bg = build_preview_wallpaper(canvas_w, canvas_h);
+        let blurred_bg = blur_pixmap_copy(&bg, 11);
 
         let frames_dir = std::env::temp_dir().join("astatine_preview_gif_frames");
         let _ = std::fs::remove_dir_all(&frames_dir);
         std::fs::create_dir_all(&frames_dir).unwrap();
 
         let mut text = TextRenderer::new().unwrap();
+        let mods = ModulesConfig::default();
         let mut island = Island::new();
         let mut ws_ind_x: Option<f32> = None;
         let mut ws_ind_target: Option<f32> = None;
-        let mut current_stage: u8 = 0;
+        let mut current_stage: u8 = 255;
+
+        let octocat = load_demo_cover();
 
         for frame in 0..total_frames {
             let t = frame as f32 * dt;
 
-            // Timeline: idle -> appear -> long track change -> paused track change -> disappear.
+            // Timeline:
+            //   0: idle (No media)
+            //   1: appear compact with blurred Octocat cover
+            //   2: expand smoothly into full rectangular card (Octocat blurred cover + black button gradient)
+            //   3: track change inside expanded card (tokyo-night, synthwave cover cross-fade)
+            //   4: collapse back to compact paused pill (catppuccin, warm cover)
+            //   5: disappear back to idle (seamless loop)
             let (stage, cat_state, cpu, ram, bat_spec): (
                 u8,
                 State,
                 &str,
                 &str,
                 (&str, &str),
-            ) = if t < 1.1 {
+            ) = if t < 1.0 {
                 (0, State::Sleeping, "8%", "46%", ("85", "Discharging"))
-            } else if t < 3.0 {
+            } else if t < 2.4 {
                 (1, State::Awake, "24%", "58%", ("85", "Discharging"))
-            } else if t < 4.9 {
-                (2, State::Walking, "54%", "71%", ("84", "Discharging"))
-            } else if t < 6.6 {
-                (3, State::Agitated, "82%", "80%", ("42", "Charging"))
+            } else if t < 4.6 {
+                (2, State::Awake, "28%", "60%", ("85", "Discharging"))
+            } else if t < 6.4 {
+                (3, State::Walking, "54%", "71%", ("84", "Discharging"))
+            } else if t < 7.9 {
+                (4, State::Agitated, "82%", "80%", ("42", "Charging"))
             } else {
-                (4, State::Sleeping, "8%", "46%", ("85", "Discharging"))
+                (5, State::Sleeping, "8%", "46%", ("85", "Discharging"))
             };
 
-            let active_ws = if t < 1.9 {
+            let active_ws = if t < 1.8 {
                 1
-            } else if t < 3.8 {
+            } else if t < 4.4 {
                 2
-            } else if t < 5.6 {
+            } else if t < 6.2 {
                 3
-            } else if t < 7.1 {
+            } else if t < 7.7 {
                 4
             } else {
                 1
             };
 
-            // Update track on stage change or once per simulated second while playing.
-            let stage_changed = stage != current_stage;
-            if stage_changed {
+            if stage != current_stage {
                 current_stage = stage;
-                let track = match stage {
-                    1 => Some(Track {
-                        title: "Midnight City".to_string(),
-                        artist: "M83".to_string(),
-                        playing: true,
-                        position: 112,
-                        length: 243,
-                    }),
-                    2 => Some(Track {
-                        title: "A Very Long Synthwave Track Title That Truncates Cleanly"
-                            .to_string(),
-                        artist: "Astatine Radio".to_string(),
-                        playing: true,
-                        position: 165,
-                        length: 260,
-                    }),
-                    3 => Some(Track {
-                        title: "Resonance".to_string(),
-                        artist: "HOME".to_string(),
-                        playing: false,
-                        position: 94,
-                        length: 212,
-                    }),
-                    _ => None,
-                };
-                island.set_track(track);
-                let art = match stage {
-                    1 => load_demo_cover().or_else(|| {
-                        Some(sample_album_art(
-                            (195, 55, 165),
-                            (255, 140, 66),
-                            (82, 42, 165),
-                        ))
-                    }),
-                    2 => Some(sample_album_art(
-                        (42, 182, 245),
-                        (122, 92, 250),
-                        (235, 78, 158),
-                    )),
-                    3 => Some(sample_album_art(
-                        (242, 118, 152),
-                        (250, 198, 110),
-                        (118, 72, 178),
-                    )),
-                    _ => None,
-                };
-                island.set_art(art);
-            } else if stage == 1 && frame % fps == 0 {
-                let elapsed = (t - 1.1).max(0.0) as u64;
+                match stage {
+                    0 | 5 => {
+                        island.set_expanded(false);
+                        island.set_track(None);
+                        island.set_art(None);
+                    }
+                    1 => {
+                        island.set_expanded(false);
+                        island.set_track(Some(Track {
+                            title: "Midnight City".to_string(),
+                            artist: "M83".to_string(),
+                            playing: true,
+                            position: 112,
+                            length: 243,
+                        }));
+                        island.set_art(octocat.clone().or_else(|| {
+                            Some(sample_album_art(
+                                (195, 55, 165),
+                                (255, 140, 66),
+                                (82, 42, 165),
+                            ))
+                        }));
+                    }
+                    2 => {
+                        island.set_expanded(true);
+                    }
+                    3 => {
+                        island.set_expanded(true);
+                        island.set_track(Some(Track {
+                            title: "A Very Long Synthwave Track Title That Truncates Cleanly"
+                                .to_string(),
+                            artist: "Astatine Radio".to_string(),
+                            playing: true,
+                            position: 165,
+                            length: 260,
+                        }));
+                        island.set_art(Some(sample_album_art(
+                            (42, 182, 245),
+                            (122, 92, 250),
+                            (235, 78, 158),
+                        )));
+                    }
+                    4 => {
+                        island.set_expanded(false);
+                        island.set_track(Some(Track {
+                            title: "Resonance".to_string(),
+                            artist: "HOME".to_string(),
+                            playing: false,
+                            position: 94,
+                            length: 212,
+                        }));
+                        island.set_art(Some(sample_album_art(
+                            (242, 118, 152),
+                            (250, 198, 110),
+                            (118, 72, 178),
+                        )));
+                    }
+                    _ => {}
+                }
+            } else if (stage == 1 || stage == 2) && frame % fps == 0 {
+                let elapsed = (t - 1.0).max(0.0) as u64;
                 island.set_track(Some(Track {
                     title: "Midnight City".to_string(),
                     artist: "M83".to_string(),
                     playing: true,
-                    position: 112 + elapsed * 18,
+                    position: 112 + elapsed * 14,
                     length: 243,
                 }));
-            } else if stage == 2 && frame % fps == 0 {
-                let elapsed = (t - 3.0).max(0.0) as u64;
+            } else if stage == 3 && frame % fps == 0 {
+                let elapsed = (t - 4.6).max(0.0) as u64;
                 island.set_track(Some(Track {
                     title: "A Very Long Synthwave Track Title That Truncates Cleanly"
                         .to_string(),
                     artist: "Astatine Radio".to_string(),
                     playing: true,
-                    position: 165 + elapsed * 20,
+                    position: 165 + elapsed * 18,
                     length: 260,
                 }));
             }
@@ -1545,13 +1942,13 @@ mod tests {
             format_battery_text(&mut bat_text, Some(&bat));
 
             let colors = match stage {
-                2 => Colors::preset("tokyo-night").unwrap(),
-                3 => Colors::preset("catppuccin").unwrap(),
+                3 => Colors::preset("tokyo-night").unwrap(),
+                4 => Colors::preset("catppuccin").unwrap(),
                 _ => Colors::default(),
             };
             island.set_colors(colors);
-            let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
-            paint_background(&mut bar_pm, colors.background);
+            let mut bar_pm = Pixmap::new(bar_w, surf_h).unwrap();
+            paint_background_with_radius(&mut bar_pm, colors.background, RADIUS);
             draw_cat_colored(
                 &mut bar_pm,
                 &cat_state,
@@ -1568,17 +1965,17 @@ mod tests {
                     limited: false,
                     vpn: false,
                 },
-                1 => NetworkStatus {
+                1 | 2 => NetworkStatus {
                     kind: NetworkKind::Wifi { strength: 88 },
                     limited: false,
                     vpn: true,
                 },
-                2 => NetworkStatus {
+                3 => NetworkStatus {
                     kind: NetworkKind::Ethernet,
                     limited: false,
                     vpn: true,
                 },
-                3 => NetworkStatus {
+                4 => NetworkStatus {
                     kind: NetworkKind::Wifi { strength: 35 },
                     limited: true,
                     vpn: false,
@@ -1605,24 +2002,28 @@ mod tests {
                 Some(&bat),
                 &bat_text,
                 &colors,
+                &mods,
             );
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
 
             let mut frame_pm = bg.clone();
-            frame_pm.draw_pixmap(
+            composite_with_backdrop_blur(
+                &mut frame_pm,
+                &blurred_bg,
+                &bar_pm,
                 pad_x as i32,
-                pad_y as i32,
-                bar_pm.as_ref(),
-                &tiny_skia::PixmapPaint::default(),
-                Transform::identity(),
-                None,
+                pad_top as i32,
+                bar_w,
+                HEIGHT,
+                RADIUS,
+                island.expanded_rect(),
             );
 
             let frame_path = frames_dir.join(format!("frame_{frame:04}.png"));
             frame_pm.save_png(&frame_path).unwrap();
         }
 
-        std::fs::create_dir_all("assets/v0.1.0-beta.4").unwrap();
+        std::fs::create_dir_all("assets/v0.1.0-beta.5").unwrap();
         let input_pattern = frames_dir.join("frame_%04d.png");
         let status = Command::new("ffmpeg")
             .args([
@@ -1632,16 +2033,16 @@ mod tests {
                 "-i",
                 input_pattern.to_str().unwrap(),
                 "-filter_complex",
-                "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
+                "split[s0][s1];[s0]palettegen=max_colors=160:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/v0.1.0-beta.4/preview.gif",
+                "assets/v0.1.0-beta.5/preview.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
 
         let _ = std::fs::remove_dir_all(&frames_dir);
-        assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0-beta.4/preview.gif");
+        assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0-beta.5/preview.gif");
     }
 
     fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {

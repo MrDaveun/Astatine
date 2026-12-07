@@ -17,19 +17,24 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.4/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.4)" width="100%" />
+  <img src="assets/v0.1.0-beta.5/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.5)" width="100%" />
   <br />
-  <sub>Animated preview of <code>v0.1.0-beta.4</code> (network icons, theme hot-reload, workspaces &amp; island transitions)</sub>
+  <sub>Animated preview of <code>v0.1.0-beta.5</code> (expandable rectangular music card, spring animations, blurred album art &amp; simulated Hyprland glass blur)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.4/preview.png" alt="Astatine Static Preview (v0.1.0-beta.4)" width="100%" />
+  <img src="assets/v0.1.0-beta.5/preview.png" alt="Astatine Static Preview (v0.1.0-beta.5)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.1.0-beta.4</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + network &amp; battery states)</sub>
+  <sub>Static preview of <code>v0.1.0-beta.5</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + expanded/compact music states &amp; frosted glass blur)</sub>
 </p>
 
 <details>
-  <summary>Previous previews (<code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Previous previews (<code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.1.0-beta.4</code></strong><br />
+    <img src="assets/v0.1.0-beta.4/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.4)" width="100%" />
+    <img src="assets/v0.1.0-beta.4/preview.png" alt="Astatine Preview (v0.1.0-beta.4)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.3</code></strong><br />
     <img src="assets/v0.1.0-beta.3/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.3)" width="100%" />
@@ -43,9 +48,10 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
 
 ## Features
 
-- **Left**: Animated cat sitting outside the pills, combined `CPU xx% | RAM xx%` pill, and clickable Hyprland workspaces pill (with sliding gold active indicator)
-- **Center**: Animated multitasking island pill that expands with blurred MPRIS album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `https://`) fading smoothly to black behind the media controls, cross-slide on track change, timestamp, and progress bar; structured for future modes like search
-- **Right**: Network status icon (Ethernet, Wi-Fi signal strength, cellular/tethering, VPN badge, connecting pulse, airplane mode, limited route, offline) paired with the battery pill (or in its own pill on desktops without a battery), next to the local clock pill (`HH:MM`)
+- **Left**: Animated cat sitting outside the pills, combined `CPU xx% | RAM xx%` pill, and clickable Hyprland workspaces pill (with sliding active indicator)
+- **Center**: Animated multitasking music island powered by MPRIS that smoothly morphs downward into a **rectangular card** on hover or click (configurable via `expand = "hover" | "click" | "always" | "never"`). Displays pre-blurred album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `http(s)://` via `curl`) with a seamless feathered left edge and horizontal gradient to pure black behind the title, artist, and media controls (`⏮ ⏯ ⏭`). Uses a tight Wayland `wl_region` input mask so transparent space beside the expanded card stays click-through to windows underneath, without shifting Hyprland's exclusive zone
+- **Right**: Network status icon (Ethernet, Wi-Fi 5-tier signal strength, cellular/tethering, VPN badge, connecting pulse, airplane mode, limited route, offline) paired with the battery pill (or standalone on desktops without a battery), next to the local clock pill (`HH:MM`)
+- **Refined motion**: Critically-damped spring expansion, staggered card reveal, smooth artwork cross-fade with subtle scale settle, per-button hover fades, and configurable animation speed
 
 ## Install (no Rust required)
 
@@ -75,27 +81,27 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
        hl.exec_cmd("/home/USER/.local/bin/astatine")
    end)
 
-   -- Syntax may vary by Hyprland version — check your version!
    hl.layer_rule({
-       match = { namespace = "astatine" },
+       match = { namespace = "^astatine$" },
        blur = true,
-       ignore_alpha = 0.3,
+       ignore_alpha = 0.25,
+       no_anim = true,
    })
    ```
 
-   **Legacy Hyprland (`~/.config/hypr/hyprland.conf` — see `hyprland-example.conf`):**
+   **Hyprland `hyprland.conf` (see `hyprland-example.conf` for 0.53+ block syntax too):**
    ```ini
    exec-once = ~/.local/bin/astatine
 
-   # Syntax depends on your Hyprland version — check your version!
    layerrule = blur, astatine
-   layerrule = ignorealpha 0.3, astatine
+   layerrule = ignorealpha 0.25, astatine
+   layerrule = noanim, astatine
    ```
 3. Reload Hyprland or start a new session.
 
-## Configuration (Colors & Themes)
+## Configuration
 
-On first run, Astatine creates `~/.config/astatine/config.toml` automatically (respecting `$XDG_CONFIG_HOME`). Saving changes hot-reloads colors live without restarting the bar.
+On first run, Astatine creates `~/.config/astatine/config.toml` automatically (respecting `$XDG_CONFIG_HOME`). See [`config.example.toml`](config.example.toml) for the full documented template. Saving changes **hot-reloads** colors, margins, modules, island mode, and animations live without restarting the bar.
 
 ```toml
 # Built-in presets: "gold", "tokyo-night", "catppuccin", "rose-pine", "nord", "emerald", "crimson"
@@ -103,14 +109,38 @@ theme = "gold"
 
 [colors]
 # Optional per-color overrides (#RGB, #RGBA, #RRGGBB, or #RRGGBBAA)
-accent = "#D4AF37"
-background = "#121212AA"
-pill = "#202024DA"
-text = "#F2F2F2"
-muted = "#9B9BA6"
-danger = "#E54B4B"
-warning = "#E8AD44"
-vpn = "#78D2E1"
+# accent = "#D4AF37"
+# background = "#121212AA"
+# pill = "#202024DA"
+# text = "#F2F2F2"
+# muted = "#9B9BA6"
+# danger = "#E54B4B"
+# warning = "#E8AD44"
+# vpn = "#78D2E1"
+
+[bar]
+margin_top = 6             # 0..=48
+margin_sides = 10          # 0..=64
+radius = 12                # 0..=17
+
+[modules]
+cat = true
+metrics = true
+workspaces = true
+island = true
+network = true
+battery = true
+clock = true
+
+[island]
+expand = "hover"           # "hover", "click", "always", or "never"
+album_art = true
+show_progress = true
+show_time = true
+
+[animations]
+enabled = true
+speed = 1.0                # 0.25..=3.0
 ```
 
 ## Publishing a Release (maintainers)
@@ -118,13 +148,13 @@ vpn = "#78D2E1"
 Pushing a version tag (`v*`) automatically runs tests, compiles the `x86_64-unknown-linux-gnu` release binary, and publishes `astatine-x86_64-linux.tar.gz` to GitHub Releases:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.0-beta.5
+git push origin v0.1.0-beta.5
 ```
 
 ## Build from source
 
-Requires Linux with `cargo`, `pkg-config`, and `libdbus-1-dev` (for the unused `music` module in `src/data/`):
+Requires Linux with `cargo`, `pkg-config`, and `libdbus-1-dev` (for MPRIS media integration):
 
 ```bash
 cargo test

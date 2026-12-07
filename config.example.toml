@@ -1,0 +1,53 @@
+# Astatine configuration example
+# Copy to ~/.config/astatine/config.toml (also auto-created on first launch).
+# Changes saved to config.toml are hot-reloaded automatically while running.
+#
+# Built-in presets:
+#   "gold" (default), "tokyo-night", "catppuccin", "rose-pine",
+#   "nord", "emerald", "crimson"
+theme = "gold"
+
+# Optional per-color overrides (#RGB, #RGBA, #RRGGBB, or #RRGGBBAA).
+# Uncomment any line below to override the active preset.
+[colors]
+# accent = "#D4AF37"       # Cat, labels, active workspace, progress bar & icons
+# background = "#121212AA" # Floating bar background (alpha controls glass translucency)
+# pill = "#202024DA"       # Pill background
+# text = "#F2F2F2"         # Primary text
+# muted = "#9B9BA6"        # Secondary / muted text
+# danger = "#E54B4B"       # Low battery & offline alert
+# warning = "#E8AD44"      # Limited connectivity warning
+# vpn = "#78D2E1"          # Active VPN indicator badge
+
+# Floating bar geometry (in pixels).
+[bar]
+margin_top = 6             # 0..=48
+margin_sides = 10          # 0..=64
+radius = 12                # 0..=17
+
+# Toggle individual bar widgets on or off.
+[modules]
+cat = true
+metrics = true
+workspaces = true
+island = true
+network = true
+battery = true
+clock = true
+
+# Center music island behavior.
+# expand modes:
+#   "hover"  — expand into rectangular card on hover or click-to-pin (default)
+#   "click"  — expand only when clicking the island body
+#   "always" — stay expanded while a track is active
+#   "never"  — stay compact inside the floating bar
+[island]
+expand = "hover"
+album_art = true
+show_progress = true
+show_time = true
+
+# Animation & transition controls.
+[animations]
+enabled = true
+speed = 1.0                # 0.25..=3.0

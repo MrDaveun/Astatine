@@ -17,19 +17,24 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.4/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.4)" width="100%" />
+  <img src="assets/v0.1.0-beta.5/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.5)" width="100%" />
   <br />
-  <sub>Prévia animada da <code>v0.1.0-beta.4</code> (ícones de rede, troca de temas, workspaces e animações da ilha)</sub>
+  <sub>Prévia animada da <code>v0.1.0-beta.5</code> (cartão retangular expansível, animações com mola, capa desfocada e blur de vidro simulado)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.4/preview.png" alt="Prévia estática do Astatine (v0.1.0-beta.4)" width="100%" />
+  <img src="assets/v0.1.0-beta.5/preview.png" alt="Prévia estática do Astatine (v0.1.0-beta.5)" width="100%" />
   <br />
-  <sub>Prévia estática da <code>v0.1.0-beta.4</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + estados de rede e bateria)</sub>
+  <sub>Prévia estática da <code>v0.1.0-beta.5</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + estados expandido/compacto e blur fosco)</sub>
 </p>
 
 <details>
-  <summary>Prévias anteriores (<code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Prévias anteriores (<code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.1.0-beta.4</code></strong><br />
+    <img src="assets/v0.1.0-beta.4/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.4)" width="100%" />
+    <img src="assets/v0.1.0-beta.4/preview.png" alt="Prévia do Astatine (v0.1.0-beta.4)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.3</code></strong><br />
     <img src="assets/v0.1.0-beta.3/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.3)" width="100%" />
@@ -43,9 +48,10 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
 
 ## Recursos
 
-- **Esquerda**: Gato animado fora das pílulas, pílula unificada `CPU xx% | RAM xx%` e pílula de workspaces do Hyprland clicáveis (com indicador dourado deslizante)
-- **Centro**: Ilha multitarefas animada que expande exibindo a capa desfocada da música (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `https://` assíncrono) com degradê suave até o fundo preto atrás dos botões, transição deslizante na troca de faixa, tempo e barra de progresso; preparada para futuros modos como pesquisa
-- **Direita**: Ícone de rede (Ethernet, força do Wi-Fi, dados móveis/tethering, selo de VPN, conectando, modo avião, rota limitada e offline) junto à pílula de bateria (ou em pílula própria em desktops sem bateria), ao lado da pílula do relógio (`HH:MM`)
+- **Esquerda**: Gato animado fora das pílulas, pílula unificada `CPU xx% | RAM xx%` e pílula de workspaces do Hyprland clicáveis (com indicador ativo deslizante)
+- **Centro**: Ilha multitarefas de música via MPRIS que expande suavemente para baixo em um **cartão retangular** ao passar o mouse ou clicar (configurável via `expand = "hover" | "click" | "always" | "never"`). Exibe a capa desfocada (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `http(s)://` assíncrono via `curl`) com borda esquerda suavizada e degradê horizontal até o preto puro atrás do título, artista e botões (`⏮ ⏯ ⏭`). Usa `wl_region` no Wayland para que as áreas transparentes ao lado do cartão expandido deixem os cliques passarem normalmente para as janelas abaixo, sem empurrar a *exclusive zone*
+- **Direita**: Ícone de rede (Ethernet, Wi-Fi com 5 níveis de sinal, dados móveis/tethering, selo de VPN, conectando, modo avião, rota limitada e offline) junto à pílula de bateria (ou em pílula própria em desktops sem bateria), ao lado da pílula do relógio (`HH:MM`)
+- **Animações refinadas**: Expansão com mola amortecida, entrada escalonada do conteúdo, *cross-fade* da capa com ajuste suave de escala, *fade* no hover de cada botão e velocidade configurável
 
 ## Instalação (sem precisar instalar Rust)
 
@@ -75,27 +81,27 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
        hl.exec_cmd("/home/SEU_USUARIO/.local/bin/astatine")
    end)
 
-   -- A sintaxe pode variar conforme a versão do Hyprland — confira a sua!
    hl.layer_rule({
-       match = { namespace = "astatine" },
+       match = { namespace = "^astatine$" },
        blur = true,
-       ignore_alpha = 0.3,
+       ignore_alpha = 0.25,
+       no_anim = true,
    })
    ```
 
-   **Hyprland legado (`~/.config/hypr/hyprland.conf` — veja `hyprland-example.conf`):**
+   **Hyprland `hyprland.conf` (veja `hyprland-example.conf` também para a sintaxe em bloco do 0.53+):**
    ```ini
    exec-once = ~/.local/bin/astatine
 
-   # A sintaxe depende da versão do Hyprland — confira a sua!
    layerrule = blur, astatine
-   layerrule = ignorealpha 0.3, astatine
+   layerrule = ignorealpha 0.25, astatine
+   layerrule = noanim, astatine
    ```
 3. Recarregue o Hyprland ou inicie uma nova sessão.
 
-## Configuração (Cores e Temas)
+## Configuração
 
-Na primeira execução, o Astatine cria automaticamente `~/.config/astatine/config.toml` (respeitando `$XDG_CONFIG_HOME`). Ao salvar o arquivo, as cores são atualizadas ao vivo (*hot-reload*) sem precisar reiniciar a barra.
+Na primeira execução, o Astatine cria automaticamente `~/.config/astatine/config.toml` (respeitando `$XDG_CONFIG_HOME`). Veja [`config.example.toml`](config.example.toml) para o modelo completo comentado. Ao salvar o arquivo, cores, margens, módulos, modo de expansão e animações são atualizados ao vivo (*hot-reload*) sem reiniciar a barra.
 
 ```toml
 # Temas prontos: "gold", "tokyo-night", "catppuccin", "rose-pine", "nord", "emerald", "crimson"
@@ -103,14 +109,38 @@ theme = "gold"
 
 [colors]
 # Sobrescritas opcionais (#RGB, #RGBA, #RRGGBB ou #RRGGBBAA)
-accent = "#D4AF37"
-background = "#121212AA"
-pill = "#202024DA"
-text = "#F2F2F2"
-muted = "#9B9BA6"
-danger = "#E54B4B"
-warning = "#E8AD44"
-vpn = "#78D2E1"
+# accent = "#D4AF37"
+# background = "#121212AA"
+# pill = "#202024DA"
+# text = "#F2F2F2"
+# muted = "#9B9BA6"
+# danger = "#E54B4B"
+# warning = "#E8AD44"
+# vpn = "#78D2E1"
+
+[bar]
+margin_top = 6             # 0..=48
+margin_sides = 10          # 0..=64
+radius = 12                # 0..=17
+
+[modules]
+cat = true
+metrics = true
+workspaces = true
+island = true
+network = true
+battery = true
+clock = true
+
+[island]
+expand = "hover"           # "hover", "click", "always" ou "never"
+album_art = true
+show_progress = true
+show_time = true
+
+[animations]
+enabled = true
+speed = 1.0                # 0.25..=3.0
 ```
 
 ## Como publicar uma nova Release (mantenedores)
@@ -118,13 +148,13 @@ vpn = "#78D2E1"
 Ao enviar uma tag começando com `v` (`v*`), o GitHub Actions roda os testes automaticamente, compila o binário `x86_64-unknown-linux-gnu` e anexa `astatine-x86_64-linux.tar.gz` em **Releases**:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.0-beta.5
+git push origin v0.1.0-beta.5
 ```
 
 ## Compilar a partir do código-fonte
 
-Requer Linux com `cargo`, `pkg-config` e `libdbus-1-dev` (usado pelo módulo `music` em `src/data/`, ainda não ativado na barra):
+Requer Linux com `cargo`, `pkg-config` e `libdbus-1-dev` (para integração de mídia MPRIS):
 
 ```bash
 cargo test

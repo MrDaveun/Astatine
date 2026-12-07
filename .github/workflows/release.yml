@@ -43,7 +43,7 @@ jobs:
           chmod +x dist/astatine
           tar -czf dist/astatine-x86_64-linux.tar.gz \
             -C dist astatine \
-            -C .. README.md README.pt-BR.md hyprland-example.lua hyprland-example.conf LICENSE
+            -C .. README.md README.pt-BR.md config.example.toml hyprland-example.lua hyprland-example.conf LICENSE
           rm dist/astatine
 
       - name: Create GitHub Release

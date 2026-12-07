@@ -1,8 +1,9 @@
 //! User configuration loaded from `~/.config/astatine/config.toml` (pure Rust, zero extra crates).
 //!
-//! Supports built-in color presets (`theme = "..."`) and per-color overrides under `[colors]`
-//! using `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` hex values. Automatically creates a
-//! commented default file on first run and hot-reloads whenever the file is saved.
+//! Supports built-in color presets (`theme = "..."`), per-color hex overrides under `[colors]`,
+//! layout tuning under `[bar]`, module toggles under `[modules]`, music island behavior under
+//! `[island]`, and animation controls under `[animations]`. Automatically creates a commented
+//! default file on first run and hot-reloads whenever the file is saved.
 
 use std::env;
 use std::fs;
@@ -158,13 +159,131 @@ impl Colors {
     }
 }
 
-/// Top-level Astatine configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Config {
-    pub colors: Colors,
+/// Floating bar geometry and spacing options (`[bar]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarConfig {
+    /// Gap between the top screen edge and the floating bar, in pixels (`0..=48`).
+    pub margin_top: i32,
+    /// Horizontal margin on the left and right edges, in pixels (`0..=64`).
+    pub margin_sides: i32,
+    /// Corner radius of the outer floating bar, in pixels (`0..=17`).
+    pub radius: u8,
 }
 
-const DEFAULT_CONFIG_TEMPLATE: &str = "\
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            margin_top: 6,
+            margin_sides: 10,
+            radius: 12,
+        }
+    }
+}
+
+/// Visibility toggles for individual bar widgets (`[modules]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModulesConfig {
+    pub cat: bool,
+    pub metrics: bool,
+    pub workspaces: bool,
+    pub island: bool,
+    pub network: bool,
+    pub battery: bool,
+    pub clock: bool,
+}
+
+impl Default for ModulesConfig {
+    fn default() -> Self {
+        Self {
+            cat: true,
+            metrics: true,
+            workspaces: true,
+            island: true,
+            network: true,
+            battery: true,
+            clock: true,
+        }
+    }
+}
+
+/// How the center music island expands into its rectangular card view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpandMode {
+    /// Expand smoothly on pointer hover (also supports click-to-pin).
+    Hover,
+    /// Expand only when clicking the music pill body.
+    Click,
+    /// Always show the expanded rectangular card whenever a track is active.
+    Always,
+    /// Stay compact inside the floating bar.
+    Never,
+}
+
+impl ExpandMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hover" => Some(Self::Hover),
+            "click" | "toggle" => Some(Self::Click),
+            "always" | "expanded" => Some(Self::Always),
+            "never" | "compact" | "off" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+/// Center multitasking island behavior (`[island]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IslandConfig {
+    /// Expansion trigger into the rectangular card view.
+    pub expand: ExpandMode,
+    /// Fetch and draw blurred MPRIS album artwork inside the island.
+    pub album_art: bool,
+    /// Draw the bottom playback progress bar.
+    pub show_progress: bool,
+    /// Show the elapsed / total track timestamp.
+    pub show_time: bool,
+}
+
+impl Default for IslandConfig {
+    fn default() -> Self {
+        Self {
+            expand: ExpandMode::Hover,
+            album_art: true,
+            show_progress: true,
+            show_time: true,
+        }
+    }
+}
+
+/// Motion and animation tuning (`[animations]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimationsConfig {
+    /// Enable smooth island morphing, workspace sliding, and cross-fade transitions.
+    pub enabled: bool,
+    /// Global animation speed multiplier (`0.25..=3.0`, default `1.0`).
+    pub speed: f32,
+}
+
+impl Default for AnimationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed: 1.0,
+        }
+    }
+}
+
+/// Top-level Astatine configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Config {
+    pub colors: Colors,
+    pub bar: BarConfig,
+    pub modules: ModulesConfig,
+    pub island: IslandConfig,
+    pub animations: AnimationsConfig,
+}
+
+pub const DEFAULT_CONFIG_TEMPLATE: &str = "\
 # Astatine configuration (~/.config/astatine/config.toml)
 # Changes saved here are hot-reloaded automatically while Astatine is running.
 #
@@ -177,13 +296,42 @@ theme = \"gold\"
 # Uncomment any line below to override the active preset.
 [colors]
 # accent = \"#D4AF37\"       # Cat, labels, active workspace, progress bar & icons
-# background = \"#121212AA\" # Floating bar background
+# background = \"#121212AA\" # Floating bar background (alpha controls glass translucency)
 # pill = \"#202024DA\"       # Pill background
 # text = \"#F2F2F2\"         # Primary text
 # muted = \"#9B9BA6\"        # Secondary / muted text
 # danger = \"#E54B4B\"       # Low battery & offline alert
 # warning = \"#E8AD44\"      # Limited connectivity warning
 # vpn = \"#78D2E1\"          # Active VPN indicator badge
+
+# Floating bar geometry (in pixels).
+[bar]
+margin_top = 6
+margin_sides = 10
+radius = 12
+
+# Toggle individual bar widgets on or off.
+[modules]
+cat = true
+metrics = true
+workspaces = true
+island = true
+network = true
+battery = true
+clock = true
+
+# Center music island behavior.
+# expand modes: \"hover\" (default), \"click\", \"always\", \"never\"
+[island]
+expand = \"hover\"
+album_art = true
+show_progress = true
+show_time = true
+
+# Animation & transition controls.
+[animations]
+enabled = true
+speed = 1.0
 ";
 
 /// Resolves `$XDG_CONFIG_HOME/astatine/config.toml` or `$HOME/.config/astatine/config.toml`.
@@ -207,11 +355,11 @@ pub fn config_path() -> Option<PathBuf> {
     )
 }
 
-/// Parses a configuration file string. Unknown keys or invalid hex values are ignored safely.
+/// Parses a configuration file string. Unknown keys or invalid values are ignored safely.
 pub fn parse_config(raw: &str) -> Config {
     let mut cfg = Config::default();
     let mut section = String::new();
-    let mut pending_overrides: Vec<(String, String)> = Vec::new();
+    let mut pending_color_overrides: Vec<(String, String)> = Vec::new();
 
     for raw_line in raw.lines() {
         let line = strip_comment(raw_line).trim();
@@ -228,17 +376,92 @@ pub fn parse_config(raw: &str) -> Config {
         let key = k.trim().to_ascii_lowercase();
         let val = unquote(v.trim());
 
-        if key == "theme" && (section.is_empty() || section == "colors") {
-            if let Some(preset) = Colors::preset(val) {
-                cfg.colors = preset;
+        match section.as_str() {
+            "" | "colors" => {
+                if key == "theme" {
+                    if let Some(preset) = Colors::preset(val) {
+                        cfg.colors = preset;
+                    }
+                } else {
+                    pending_color_overrides.push((key, val.to_string()));
+                }
             }
-        } else if section.is_empty() || section == "colors" {
-            pending_overrides.push((key, val.to_string()));
+            "bar" => match key.as_str() {
+                "margin_top" => {
+                    if let Ok(v) = val.parse::<i32>() {
+                        cfg.bar.margin_top = v.clamp(0, 48);
+                    }
+                }
+                "margin_sides" | "margin_x" => {
+                    if let Ok(v) = val.parse::<i32>() {
+                        cfg.bar.margin_sides = v.clamp(0, 64);
+                    }
+                }
+                "radius" | "corner_radius" => {
+                    if let Ok(v) = val.parse::<i32>() {
+                        cfg.bar.radius = v.clamp(0, 17) as u8;
+                    }
+                }
+                _ => {}
+            },
+            "modules" => {
+                if let Some(flag) = parse_bool(val) {
+                    match key.as_str() {
+                        "cat" => cfg.modules.cat = flag,
+                        "metrics" | "cpu_ram" => cfg.modules.metrics = flag,
+                        "workspaces" | "ws" => cfg.modules.workspaces = flag,
+                        "island" | "music" => cfg.modules.island = flag,
+                        "network" | "net" => cfg.modules.network = flag,
+                        "battery" | "bat" => cfg.modules.battery = flag,
+                        "clock" | "time" => cfg.modules.clock = flag,
+                        _ => {}
+                    }
+                }
+            }
+            "island" | "music" => match key.as_str() {
+                "expand" | "expand_mode" => {
+                    if let Some(mode) = ExpandMode::parse(val) {
+                        cfg.island.expand = mode;
+                    }
+                }
+                "album_art" | "cover" | "art" => {
+                    if let Some(flag) = parse_bool(val) {
+                        cfg.island.album_art = flag;
+                    }
+                }
+                "show_progress" | "progress" => {
+                    if let Some(flag) = parse_bool(val) {
+                        cfg.island.show_progress = flag;
+                    }
+                }
+                "show_time" | "timestamp" => {
+                    if let Some(flag) = parse_bool(val) {
+                        cfg.island.show_time = flag;
+                    }
+                }
+                _ => {}
+            },
+            "animations" | "animation" => match key.as_str() {
+                "enabled" | "enable" => {
+                    if let Some(flag) = parse_bool(val) {
+                        cfg.animations.enabled = flag;
+                    }
+                }
+                "speed" | "scale" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        if v.is_finite() {
+                            cfg.animations.speed = v.clamp(0.25, 3.0);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 
     // Apply explicit color overrides after `theme` so key ordering never matters.
-    for (key, val) in pending_overrides {
+    for (key, val) in pending_color_overrides {
         let Some(rgba) = parse_hex_color(&val) else {
             continue;
         };
@@ -256,6 +479,14 @@ pub fn parse_config(raw: &str) -> Config {
     }
 
     cfg
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// Strips `#` comments without mangling `#HEX` values inside quotes or directly after `=`.
@@ -429,6 +660,51 @@ mod tests {
         assert_eq!(cfg.colors.background, (16, 16, 24, 204));
         assert_eq!(cfg.colors.pill, nord.pill);
         assert_eq!(cfg.colors.danger, nord.danger);
+    }
+
+    #[test]
+    fn parses_bar_modules_island_and_animations_sections() {
+        let raw = r#"
+            theme = "catppuccin"
+
+            [bar]
+            margin_top = 12
+            margin_sides = 999
+            radius = 16
+
+            [modules]
+            cat = false
+            metrics = true
+            workspaces = false
+            island = true
+            network = true
+            battery = false
+            clock = true
+
+            [island]
+            expand = "click"
+            album_art = false
+            show_progress = false
+            show_time = false
+
+            [animations]
+            enabled = false
+            speed = 2.5
+        "#;
+        let cfg = parse_config(raw);
+        assert_eq!(cfg.bar.margin_top, 12);
+        assert_eq!(cfg.bar.margin_sides, 64); // clamped
+        assert_eq!(cfg.bar.radius, 16);
+        assert!(!cfg.modules.cat);
+        assert!(!cfg.modules.workspaces);
+        assert!(!cfg.modules.battery);
+        assert!(cfg.modules.network);
+        assert_eq!(cfg.island.expand, ExpandMode::Click);
+        assert!(!cfg.island.album_art);
+        assert!(!cfg.island.show_progress);
+        assert!(!cfg.island.show_time);
+        assert!(!cfg.animations.enabled);
+        assert!((cfg.animations.speed - 2.5).abs() < f32::EPSILON);
     }
 
     #[test]
