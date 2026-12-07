@@ -5,10 +5,15 @@
 
 use std::fmt::Write as _;
 
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder,
+    Pixmap, PixmapPaint, PixmapRef, Point, Rect, SpreadMode, Stroke, Transform,
+};
 
 use super::text::TextRenderer;
 use super::window::rounded_rect;
+use crate::data::album_art::{self, AlbumArt, ArtLoader};
+use crate::data::config::Colors;
 use crate::data::music::{self, Track};
 
 // ---- Compact island measurements (in pixels) ----
@@ -17,6 +22,9 @@ const ISLAND_PAD_X: f32 = 9.0;
 const IDLE_WIDTH: f32 = 96.0;
 const MIN_ACTIVE_WIDTH: f32 = 176.0;
 const MAX_ACTIVE_WIDTH: f32 = 285.0;
+const MIN_ART_WIDTH: f32 = 240.0;
+const MAX_ART_WIDTH: f32 = 342.0;
+const ART_EXTRA_WIDTH: f32 = 52.0;
 const MIN_DRAW_WIDTH: f32 = 68.0;
 const BTN_SIZE: f32 = 17.0;
 const BTN_GAP: f32 = 1.5;
@@ -34,14 +42,8 @@ const LABEL_FONT_SIZE: f32 = 11.5;
 const TIME_FONT_SIZE: f32 = 9.8;
 
 // ---- Colors (RGBA) ----
-const PILL_BG: (u8, u8, u8, u8) = (32, 32, 36, 224);
-const PILL_BG_IDLE: (u8, u8, u8, u8) = (32, 32, 36, 195);
 const BORDER_IDLE: (u8, u8, u8, u8) = (255, 255, 255, 30);
-const BORDER_PLAYING: (u8, u8, u8, u8) = (212, 175, 55, 95);
 const HOVER_BG: (u8, u8, u8, u8) = (255, 255, 255, 28);
-const TEXT_LIGHT: (u8, u8, u8, u8) = (242, 242, 242, 255);
-const TEXT_MUTED: (u8, u8, u8, u8) = (165, 165, 174, 255);
-const GOLD: (u8, u8, u8, u8) = (212, 175, 55, 255); // #D4AF37
 const PROGRESS_TRACK: (u8, u8, u8, u8) = (255, 255, 255, 26);
 
 /// Active mode displayed inside the center multitasking island.
@@ -100,6 +102,11 @@ pub struct Island {
     target_progress: f32,
     transition_kind: TransitionKind,
     transition_t: f32,
+    art_loader: ArtLoader,
+    art: Option<AlbumArt>,
+    prev_art: Option<AlbumArt>,
+    art_fade: f32,
+    colors: Colors,
 }
 
 impl Island {
@@ -120,13 +127,55 @@ impl Island {
             target_progress: 0.0,
             transition_kind: TransitionKind::None,
             transition_t: 1.0,
+            art_loader: ArtLoader::new(),
+            art: None,
+            prev_art: None,
+            art_fade: 1.0,
+            colors: Colors::default(),
         }
     }
 
-    /// Queries the current MPRIS player and updates cached display strings.
+    /// Updates the theme palette used when drawing the island.
+    pub fn set_colors(&mut self, colors: Colors) {
+        self.colors = colors;
+    }
+
+    /// Directly assigns pre-blurred album artwork with a smooth cross-fade.
+    pub fn set_art(&mut self, next: Option<AlbumArt>) {
+        self.prev_art = self.art.take();
+        self.art = next;
+        self.art_fade = if self.art.is_some() || self.prev_art.is_some() {
+            0.0
+        } else {
+            1.0
+        };
+    }
+
+    /// Polls the background artwork thread without blocking. Returns `true` if art updated.
+    pub fn poll_art(&mut self) -> bool {
+        if let Some(loaded) = self.art_loader.poll() {
+            self.set_art(loaded);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Queries the current MPRIS player and updates cached display strings and artwork.
     pub fn refresh(&mut self) {
         match self.mode {
-            IslandMode::Music => self.set_track(music::current_track()),
+            IslandMode::Music => {
+                let track = music::current_track();
+                let art_url = if track.is_some() {
+                    album_art::current_art_url()
+                } else {
+                    None
+                };
+                self.set_track(track);
+                if self.art_loader.request(art_url) {
+                    self.set_art(None);
+                }
+            }
         }
     }
 
@@ -189,11 +238,13 @@ impl Island {
     pub fn snap_animations(&mut self) {
         self.transition_t = 1.0;
         self.transition_kind = TransitionKind::None;
+        self.art_fade = 1.0;
+        self.prev_art = None;
         self.current_width = None;
         self.display_progress = self.target_progress;
     }
 
-    /// Advances smooth width morphing, content fade/slide, and progress easing.
+    /// Advances smooth width morphing, content fade/slide, artwork cross-fade, and progress easing.
     pub fn advance(&mut self, dt_secs: f32) {
         let dt = dt_secs.clamp(0.0, 0.1);
 
@@ -202,6 +253,13 @@ impl Island {
             if self.transition_t >= 1.0 {
                 self.transition_kind = TransitionKind::None;
                 self.prev_label_buf.clear();
+            }
+        }
+
+        if self.art_fade < 1.0 {
+            self.art_fade = (self.art_fade + dt / (TRANSITION_DURATION * 1.25)).min(1.0);
+            if self.art_fade >= 1.0 {
+                self.prev_art = None;
             }
         }
 
@@ -230,7 +288,7 @@ impl Island {
             .current_width
             .is_some_and(|cw| (self.target_width - cw).abs() >= 0.35);
         let progress_moving = (self.target_progress - self.display_progress).abs() >= 0.002;
-        self.transition_t < 1.0 || width_moving || progress_moving
+        self.transition_t < 1.0 || self.art_fade < 1.0 || width_moving || progress_moving
     }
 
     /// Updates pointer hover state. Returns `true` if a redraw is needed.
@@ -314,7 +372,16 @@ impl Island {
             self.target_width = IDLE_WIDTH.min(available);
             let pill_w = self.current_width.get_or_insert(self.target_width).min(available);
             let pill_x = centered_clamped(bar_w, pill_w, min_x, max_x);
-            fill_and_stroke_pill(pixmap, pill_x, y, pill_w, ISLAND_HEIGHT, radius, PILL_BG_IDLE, BORDER_IDLE);
+            fill_and_stroke_pill(
+                pixmap,
+                pill_x,
+                y,
+                pill_w,
+                ISLAND_HEIGHT,
+                radius,
+                self.colors.pill_idle(),
+                BORDER_IDLE,
+            );
 
             let alpha_mul = if self.transition_kind == TransitionKind::Disappear {
                 ease
@@ -334,7 +401,7 @@ impl Island {
             let content_w = dot_r * 2.0 + dot_gap + label_w;
             let start_x = pill_x + (pill_w - content_w) * 0.5;
             let cy = y + ISLAND_HEIGHT * 0.5 + dy;
-            let color = scale_alpha(TEXT_MUTED, alpha_mul);
+            let color = scale_alpha(self.colors.muted, alpha_mul);
 
             if let Some(dot) = PathBuilder::from_circle(start_x + dot_r, cy, dot_r) {
                 fill_path(pixmap, &dot, color);
@@ -361,29 +428,62 @@ impl Island {
         } else {
             0.0
         };
+        let has_art = self.art.is_some() || (self.prev_art.is_some() && self.art_fade < 1.0);
         let desired_w = ISLAND_PAD_X * 2.0
             + controls_w
             + SECTION_GAP
             + label_w
-            + if has_time { SECTION_GAP + time_w } else { 0.0 };
-        self.target_width = desired_w
-            .clamp(MIN_ACTIVE_WIDTH.min(available), MAX_ACTIVE_WIDTH.min(available));
+            + if has_time { SECTION_GAP + time_w } else { 0.0 }
+            + if has_art { ART_EXTRA_WIDTH } else { 0.0 };
+        let (min_w, max_w) = if has_art {
+            (MIN_ART_WIDTH, MAX_ART_WIDTH)
+        } else {
+            (MIN_ACTIVE_WIDTH, MAX_ACTIVE_WIDTH)
+        };
+        self.target_width = desired_w.clamp(min_w.min(available), max_w.min(available));
 
         let pill_w = self.current_width.get_or_insert(self.target_width).min(available);
         let pill_x = centered_clamped(bar_w, pill_w, min_x, max_x);
 
         let border = if track.playing {
-            BORDER_PLAYING
+            self.colors.accent_border()
         } else {
             BORDER_IDLE
         };
-        fill_and_stroke_pill(pixmap, pill_x, y, pill_w, ISLAND_HEIGHT, radius, PILL_BG, border);
-
         let appear_alpha = if self.transition_kind == TransitionKind::Appear {
             ease
         } else {
             1.0
         };
+
+        if has_art {
+            let buttons_end_x = ISLAND_PAD_X + controls_w + 4.0;
+            draw_art_pill(
+                pixmap,
+                pill_x,
+                y,
+                pill_w,
+                ISLAND_HEIGHT,
+                radius,
+                buttons_end_x,
+                self.prev_art.as_ref(),
+                self.art.as_ref(),
+                ease_out_cubic(self.art_fade),
+                appear_alpha,
+                border,
+            );
+        } else {
+            fill_and_stroke_pill(
+                pixmap,
+                pill_x,
+                y,
+                pill_w,
+                ISLAND_HEIGHT,
+                radius,
+                self.colors.pill,
+                border,
+            );
+        }
 
         // Media transport controls on the left side of the island.
         let btn_y = y + (ISLAND_HEIGHT - BTN_SIZE) * 0.5;
@@ -400,8 +500,11 @@ impl Island {
         draw_control_bg(pixmap, next_x, btn_y, self.hovered == Some(IslandAction::Next));
 
         let cy = y + ISLAND_HEIGHT * 0.5;
-        let icon_light = scale_alpha(TEXT_LIGHT, appear_alpha);
-        let play_color = scale_alpha(if track.playing { GOLD } else { TEXT_LIGHT }, appear_alpha);
+        let icon_light = scale_alpha(self.colors.text, appear_alpha);
+        let play_color = scale_alpha(
+            if track.playing { self.colors.accent } else { self.colors.text },
+            appear_alpha,
+        );
         draw_prev_icon(pixmap, prev_x + BTN_SIZE * 0.5, cy, icon_light);
         if track.playing {
             draw_pause_icon(pixmap, play_x + BTN_SIZE * 0.5, cy, play_color);
@@ -432,7 +535,7 @@ impl Island {
                 && !self.prev_label_buf.is_empty()
                 && self.transition_t < 1.0
             {
-                let out_color = scale_alpha(TEXT_LIGHT, 1.0 - ease);
+                let out_color = scale_alpha(self.colors.text, 1.0 - ease);
                 let out_y = base_y - SLIDE_OFFSET_PX * ease;
                 let prev_w = text.measure(&self.prev_label_buf, LABEL_FONT_SIZE);
                 if prev_w <= max_label_w {
@@ -468,7 +571,7 @@ impl Island {
                 }
                 _ => (1.0, 0.0),
             };
-            let in_color = scale_alpha(TEXT_LIGHT, in_alpha);
+            let in_color = scale_alpha(self.colors.text, in_alpha);
             if label_w <= max_label_w {
                 text.draw_baseline_clipped(
                     pixmap,
@@ -497,15 +600,35 @@ impl Island {
 
         if show_time {
             let time_base = text.centered_baseline(content_h, TIME_FONT_SIZE);
+            let time_x = text_right - time_w;
+            let t_clip_l = text_left.floor() as i32;
+            let t_clip_r = text_right.ceil() as i32;
+            if has_art {
+                text.draw_baseline_clipped(
+                    pixmap,
+                    &self.time_buf,
+                    time_x,
+                    time_base + 0.9,
+                    TIME_FONT_SIZE,
+                    scale_alpha((0, 0, 0, 175), appear_alpha),
+                    t_clip_l,
+                    t_clip_r,
+                );
+            }
+            let time_color = if has_art {
+                scale_alpha(self.colors.text, appear_alpha * 0.92)
+            } else {
+                scale_alpha(self.colors.muted, appear_alpha)
+            };
             text.draw_baseline_clipped(
                 pixmap,
                 &self.time_buf,
-                text_right - time_w,
+                time_x,
                 time_base,
                 TIME_FONT_SIZE,
-                scale_alpha(TEXT_MUTED, appear_alpha),
-                text_left.floor() as i32,
-                text_right.ceil() as i32,
+                time_color,
+                t_clip_l,
+                t_clip_r,
             );
         }
 
@@ -522,7 +645,7 @@ impl Island {
                 let fill_w = bar_span * progress;
                 if fill_w >= 1.0 {
                     if let Some(fg) = rounded_rect(bar_left, bar_y, fill_w, PROGRESS_HEIGHT, 0.9) {
-                        fill_path(pixmap, &fg, scale_alpha(GOLD, appear_alpha));
+                        fill_path(pixmap, &fg, scale_alpha(self.colors.accent, appear_alpha));
                     }
                 }
             }
@@ -585,6 +708,112 @@ fn fill_path(pixmap: &mut Pixmap, path: &Path, color: (u8, u8, u8, u8)) {
         return;
     }
     pixmap.fill_path(path, &make_paint(color), FillRule::Winding, Transform::identity(), None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_art_pill(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    buttons_end_local_x: f32,
+    prev_art: Option<&AlbumArt>,
+    curr_art: Option<&AlbumArt>,
+    art_ease: f32,
+    appear_alpha: f32,
+    border: (u8, u8, u8, u8),
+) {
+    let Some(path) = rounded_rect(x, y, w, h, r) else {
+        return;
+    };
+    let Some(mut mask) = Mask::new(pixmap.width(), pixmap.height()) else {
+        fill_and_stroke_pill(pixmap, x, y, w, h, r, (8, 8, 10, 245), border);
+        return;
+    };
+    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+
+    // Solid black base so the control buttons always rest on deep black.
+    pixmap.fill_path(
+        &path,
+        &make_paint((6, 6, 8, 248)),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+
+    let blit_art = |target: &mut Pixmap, art: &AlbumArt, opacity: f32| {
+        if opacity <= 0.01 || art.width == 0 || art.height == 0 {
+            return;
+        }
+        let Some(src) = PixmapRef::from_bytes(&art.rgba, art.width, art.height) else {
+            return;
+        };
+        let sx = w / art.width as f32;
+        let sy = h / art.height as f32;
+        let paint = PixmapPaint {
+            opacity: opacity.clamp(0.0, 1.0),
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        target.draw_pixmap(
+            0,
+            0,
+            src,
+            &paint,
+            Transform::from_row(sx, 0.0, 0.0, sy, x, y),
+            Some(&mask),
+        );
+    };
+
+    if let Some(prev) = prev_art {
+        if art_ease < 1.0 {
+            blit_art(pixmap, prev, (1.0 - art_ease) * appear_alpha);
+        }
+    }
+    if let Some(curr) = curr_art {
+        blit_art(pixmap, curr, art_ease * appear_alpha);
+    }
+
+    // Horizontal gradient: opaque black behind the buttons -> translucent veil over text -> clear cover on right.
+    let btn_stop = (buttons_end_local_x / w.max(1.0)).clamp(0.18, 0.45);
+    let mid_stop = (btn_stop + 0.18).min(0.68);
+    if let (Some(rect), Some(shader)) = (
+        Rect::from_xywh(x, y, w, h),
+        LinearGradient::new(
+            Point::from_xy(x, y),
+            Point::from_xy(x + w, y),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(6, 6, 8, 255)),
+                GradientStop::new(btn_stop, Color::from_rgba8(6, 6, 8, 250)),
+                GradientStop::new(mid_stop, Color::from_rgba8(6, 6, 8, 178)),
+                GradientStop::new(0.76, Color::from_rgba8(6, 6, 8, 86)),
+                GradientStop::new(1.0, Color::from_rgba8(6, 6, 8, 26)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ),
+    ) {
+        let grad_paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pixmap.fill_rect(rect, &grad_paint, Transform::identity(), Some(&mask));
+    }
+
+    let stroke = Stroke {
+        width: 1.0,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &make_paint(border),
+        &stroke,
+        Transform::identity(),
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -791,5 +1020,40 @@ mod tests {
         island.draw(&mut pixmap, &mut text, 300.0, 34.0, 140.0, 180.0);
         assert!(island.prev_rect.is_none());
         assert!(pixmap.pixels().iter().all(|p| p.alpha() == 0));
+    }
+
+    #[test]
+    fn draws_blurred_album_art_with_black_button_gradient() {
+        let mut raw = vec![0u8; 32 * 32 * 4];
+        for px in raw.chunks_exact_mut(4) {
+            px[0] = 240; // bright magenta-orange cover
+            px[1] = 80;
+            px[2] = 190;
+            px[3] = 255;
+        }
+        let art = AlbumArt::from_rgba_blurred(&raw, 32, 32).expect("blurred art");
+
+        let mut island = Island::new();
+        island.set_track(Some(sample_track("Midnight City", "M83", true)));
+        island.set_art(Some(art));
+        island.snap_animations();
+
+        let mut text = TextRenderer::new().expect("embedded font");
+        let mut pixmap = Pixmap::new(1200, 34).expect("valid pixmap");
+        island.draw(&mut pixmap, &mut text, 1200.0, 34.0, 220.0, 1020.0);
+
+        assert!(island.target_width >= MIN_ART_WIDTH);
+        assert!(island.target_width <= MAX_ART_WIDTH);
+
+        let pill_left = ((1200.0 - island.target_width) * 0.5) as u32;
+        let pill_right = ((1200.0 + island.target_width) * 0.5) as u32;
+
+        // Near the left edge (under control buttons), the gradient keeps the background black.
+        let left_bg = pixmap.pixel(pill_left + 4, 17).expect("left pixel");
+        assert!(left_bg.red() < 25 && left_bg.green() < 25 && left_bg.blue() < 25);
+
+        // Near the right edge, the blurred magenta album art shows through vibrantly.
+        let right_bg = pixmap.pixel(pill_right - 10, 17).expect("right pixel");
+        assert!(right_bg.red() > 120 && right_bg.blue() > 90);
     }
 }

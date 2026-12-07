@@ -20,11 +20,25 @@ const BLACK: Rgb = (0, 0, 0);
 const EAR_LEFT: [(f32, f32); 3] = [(120.0, 94.0), (112.0, 50.0), (148.0, 78.0)];
 const EAR_RIGHT: [(f32, f32); 3] = [(180.0, 94.0), (188.0, 50.0), (152.0, 78.0)];
 
-/// Draws the cat for `state` at animation time `time` (seconds).
+/// Draws the cat for `state` at animation time `time` (seconds) using default gold.
 /// (`x`, `y`) is where the cat's feet center lands on the pixmap.
+#[allow(dead_code)]
 pub fn draw_cat(pixmap: &mut Pixmap, state: &State, time: f32, x: f32, y: f32, scale: f32) {
+    draw_cat_colored(pixmap, state, time, x, y, scale, GOLD);
+}
+
+/// Draws the cat using a custom `accent` RGB color.
+pub fn draw_cat_colored(
+    pixmap: &mut Pixmap,
+    state: &State,
+    time: f32,
+    x: f32,
+    y: f32,
+    scale: f32,
+    accent: Rgb,
+) {
     let base = Transform::from_row(scale, 0.0, 0.0, scale, x - 150.0 * scale, y - 190.0 * scale);
-    let mut pen = Pen { pixmap };
+    let mut pen = Pen { pixmap, accent };
     match state {
         State::Sleeping => sleeping(&mut pen, base, time),
         State::Awake => awake(&mut pen, base, time),
@@ -229,13 +243,19 @@ fn draw_z(pen: &mut Pen, ts: Transform, x: f32, y: f32, size: f32, alpha: f32) {
 
 struct Pen<'a> {
     pixmap: &'a mut Pixmap,
+    accent: Rgb,
 }
 
 impl Pen<'_> {
+    fn resolve(&self, color: Rgb) -> Rgb {
+        if color == GOLD { self.accent } else { color }
+    }
+
     fn fill(&mut self, path: Option<Path>, ts: Transform, color: Rgb, alpha: f32) {
         let Some(path) = path else {
             return;
         };
+        let color = self.resolve(color);
         self.pixmap
             .fill_path(&path, &paint(color, alpha), FillRule::Winding, ts, None);
     }
@@ -244,6 +264,7 @@ impl Pen<'_> {
         let Some(path) = path else {
             return;
         };
+        let color = self.resolve(color);
         let stroke = Stroke {
             width,
             line_cap: LineCap::Round,

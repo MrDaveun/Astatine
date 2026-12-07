@@ -17,29 +17,35 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/preview-v0.1.0-beta.3.gif" alt="Astatine Animated Preview (v0.1.0-beta.3)" width="100%" />
+  <img src="assets/v0.1.0-beta.4/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.4)" width="100%" />
   <br />
-  <sub>Animated preview of <code>v0.1.0-beta.3</code> (compact pill layout, Hyprland workspaces &amp; island transitions)</sub>
+  <sub>Animated preview of <code>v0.1.0-beta.4</code> (network icons, theme hot-reload, workspaces &amp; island transitions)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/preview-v0.1.0-beta.3.png" alt="Astatine Static Preview (v0.1.0-beta.3)" width="100%" />
+  <img src="assets/v0.1.0-beta.4/preview.png" alt="Astatine Static Preview (v0.1.0-beta.4)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.1.0-beta.3</code> (all cat, island, workspace &amp; battery states)</sub>
+  <sub>Static preview of <code>v0.1.0-beta.4</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + network &amp; battery states)</sub>
 </p>
 
 <details>
-  <summary>Previous preview (<code>v0.1.0-beta.2</code>)</summary>
+  <summary>Previous previews (<code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
   <p align="center">
-    <img src="assets/preview-v0.1.0-beta.2.png" alt="Astatine Preview (v0.1.0-beta.2)" width="100%" />
+    <strong><code>v0.1.0-beta.3</code></strong><br />
+    <img src="assets/v0.1.0-beta.3/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.3)" width="100%" />
+    <img src="assets/v0.1.0-beta.3/preview.png" alt="Astatine Preview (v0.1.0-beta.3)" width="100%" />
+  </p>
+  <p align="center">
+    <strong><code>v0.1.0-beta.2</code></strong><br />
+    <img src="assets/v0.1.0-beta.2/preview.png" alt="Astatine Preview (v0.1.0-beta.2)" width="100%" />
   </p>
 </details>
 
 ## Features
 
 - **Left**: Animated cat sitting outside the pills, combined `CPU xx% | RAM xx%` pill, and clickable Hyprland workspaces pill (with sliding gold active indicator)
-- **Center**: Compact animated multitasking island pill (smooth expand/collapse when media appears or disappears, cross-slide on track change, clickable MPRIS controls, timestamp, and progress bar; structured for future modes like search)
-- **Right**: Battery pill (auto-hidden on desktops, charging bolt & low-battery red state) next to the local clock pill (`HH:MM`)
+- **Center**: Animated multitasking island pill that expands with blurred MPRIS album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `https://`) fading smoothly to black behind the media controls, cross-slide on track change, timestamp, and progress bar; structured for future modes like search
+- **Right**: Network status icon (Ethernet, Wi-Fi signal strength, cellular/tethering, VPN badge, connecting pulse, airplane mode, limited route, offline) paired with the battery pill (or in its own pill on desktops without a battery), next to the local clock pill (`HH:MM`)
 
 ## Install (no Rust required)
 
@@ -86,6 +92,26 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
    layerrule = ignorealpha 0.3, astatine
    ```
 3. Reload Hyprland or start a new session.
+
+## Configuration (Colors & Themes)
+
+On first run, Astatine creates `~/.config/astatine/config.toml` automatically (respecting `$XDG_CONFIG_HOME`). Saving changes hot-reloads colors live without restarting the bar.
+
+```toml
+# Built-in presets: "gold", "tokyo-night", "catppuccin", "rose-pine", "nord", "emerald", "crimson"
+theme = "gold"
+
+[colors]
+# Optional per-color overrides (#RGB, #RGBA, #RRGGBB, or #RRGGBBAA)
+accent = "#D4AF37"
+background = "#121212AA"
+pill = "#202024DA"
+text = "#F2F2F2"
+muted = "#9B9BA6"
+danger = "#E54B4B"
+warning = "#E8AD44"
+vpn = "#78D2E1"
+```
 
 ## Publishing a Release (maintainers)
 

@@ -19,9 +19,10 @@ const HEIGHT: f32 = 12.0;
 const FILL_X: f32 = 3.0;
 const FILL_W: f32 = 16.0;
 
-/// Draws the battery for `percent` ("85") and `state` ("Charging", ...).
+/// Draws the battery for `percent` ("85") and `state` ("Charging", ...) using default colors.
 /// (`x`, `y`) is the icon's left edge and its vertical center.
 /// Returns the icon's width in pixels, so the caller can place the text after it.
+#[allow(dead_code)]
 pub fn draw_battery(
     pixmap: &mut Pixmap,
     percent: &str,
@@ -30,9 +31,24 @@ pub fn draw_battery(
     y: f32,
     scale: f32,
 ) -> f32 {
+    draw_battery_colored(pixmap, percent, state, x, y, scale, GOLD, RED)
+}
+
+/// Draws the battery using custom `accent` and `danger` RGB colors.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_battery_colored(
+    pixmap: &mut Pixmap,
+    percent: &str,
+    state: &str,
+    x: f32,
+    y: f32,
+    scale: f32,
+    accent: Rgb,
+    danger: Rgb,
+) -> f32 {
     let percent = percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
     let charging = state == "Charging";
-    let color = if percent <= 15.0 && !charging { RED } else { GOLD };
+    let color = if percent <= 15.0 && !charging { danger } else { accent };
 
     let ts = Transform::from_row(scale, 0.0, 0.0, scale, x, y - HEIGHT / 2.0 * scale);
     let mut pen = Pen { pixmap };
@@ -53,7 +69,7 @@ pub fn draw_battery(
         );
     }
 
-    // Lightning bolt while charging: gold with a thin black outline, like the cat's ears.
+    // Lightning bolt while charging: accent with a thin black outline, like the cat's ears.
     if charging {
         let bolt = [
             (12.5, 1.5),
@@ -63,7 +79,7 @@ pub fn draw_battery(
             (14.5, 5.0),
             (11.5, 5.0),
         ];
-        pen.fill(poly(&bolt), ts, GOLD);
+        pen.fill(poly(&bolt), ts, accent);
         pen.stroke(poly(&bolt), ts, 1.0, BLACK);
     }
 

@@ -32,15 +32,18 @@ use smithay_client_toolkit::{
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::battery::draw_battery;
-use super::cat::draw_cat;
+use super::battery::draw_battery_colored;
+use super::cat::draw_cat_colored;
 use super::island::Island;
+use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
 use super::pixels::rgba_to_argb;
 use super::text::TextRenderer;
 use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
 use crate::data::clock::clock_time;
+use crate::data::config::{Colors, ConfigWatcher, Rgba};
 use crate::data::cpu::CpuSampler;
+use crate::data::network::{network_info, NetworkKind, NetworkStatus};
 use crate::data::ram::ram_percent;
 use crate::data::workspaces::{self, Workspace};
 
@@ -57,6 +60,7 @@ const DIVIDER_GAP: f32 = 7.0;
 const LABEL_VALUE_GAP: f32 = 4.0;
 const BATTERY_ICON_SCALE: f32 = 0.76;
 const BATTERY_TEXT_GAP: f32 = 5.0;
+const NETWORK_ICON_SCALE: f32 = 0.84;
 const WS_ITEM_W: f32 = 20.0;
 const WS_ITEM_H: f32 = 18.0;
 const WS_ITEM_GAP: f32 = 2.0;
@@ -80,19 +84,10 @@ const CLOCK_FONT_SIZE: f32 = 12.5;
 const METRIC_FONT_SIZE: f32 = 11.2;
 const WS_FONT_SIZE: f32 = 10.8;
 
-// ---- Colors (RGBA) ----
-const BACKGROUND: (u8, u8, u8, u8) = (18, 18, 18, 170);
-const PILL_BG: (u8, u8, u8, u8) = (32, 32, 36, 218);
+// ---- Neutral structural colors (RGBA) ----
 const PILL_BORDER: (u8, u8, u8, u8) = (255, 255, 255, 30);
-const PILL_BORDER_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 95);
-const PILL_BORDER_RED: (u8, u8, u8, u8) = (229, 75, 75, 120);
 const DIVIDER_COLOR: (u8, u8, u8, u8) = (255, 255, 255, 36);
 const HOVER_BG: (u8, u8, u8, u8) = (255, 255, 255, 28);
-const TEXT_LIGHT: (u8, u8, u8, u8) = (242, 242, 242, 255);
-const TEXT_MUTED: (u8, u8, u8, u8) = (155, 155, 166, 255);
-const TEXT_DARK: (u8, u8, u8, u8) = (18, 18, 20, 255);
-const TEXT_GOLD: (u8, u8, u8, u8) = (212, 175, 55, 255); // #D4AF37
-const TEXT_RED: (u8, u8, u8, u8) = (229, 75, 75, 255);
 
 #[derive(Debug, Clone, Copy)]
 struct WsHit {
@@ -138,6 +133,9 @@ struct Bar {
     ws_indicator_target: Option<f32>,
     battery: Option<Battery>,
     battery_text: String,
+    network: NetworkStatus,
+    config_watcher: ConfigWatcher,
+    colors: Colors,
     clock_text: String,
     cpu_text: String,
     ram_text: String,
@@ -208,15 +206,14 @@ fn fill_rect_rounded(
 }
 
 /// Paints the rounded, translucent bar background.
-fn paint_background(pixmap: &mut Pixmap) {
+fn paint_background(pixmap: &mut Pixmap, bg: Rgba) {
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
     let Some(path) = rounded_rect(0.0, 0.0, w, h, RADIUS) else {
         return;
     };
     let mut paint = Paint::default();
-    let (r, g, b, a) = BACKGROUND;
-    paint.set_color_rgba8(r, g, b, a);
+    paint.set_color_rgba8(bg.0, bg.1, bg.2, bg.3);
     paint.anti_alias = true;
     pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
 }
@@ -243,7 +240,8 @@ fn format_battery_text(buf: &mut String, battery: Option<&Battery>) {
     }
 }
 
-/// Draws the left `[CPU | RAM]` and `[Workspaces]` pills plus the right `[Battery]` and `[Clock]` pills.
+/// Draws the left `[CPU | RAM]` and `[Workspaces]` pills plus the right `[Network | Battery]`
+/// (or standalone `[Network]` on desktops without a battery) and `[Clock]` pills.
 /// Only the animated cat sits outside a pill.
 /// Returns the safe horizontal bounds `(min_x, max_x)` available for the center island.
 #[allow(clippy::too_many_arguments)]
@@ -258,8 +256,11 @@ fn paint_side_pills(
     hovered_ws: Option<i32>,
     ws_indicator_x: &mut Option<f32>,
     ws_indicator_target: &mut Option<f32>,
+    network: NetworkStatus,
+    elapsed: f32,
     battery: Option<&Battery>,
     battery_text: &str,
+    colors: &Colors,
 ) -> (f32, f32) {
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
@@ -290,7 +291,7 @@ fn paint_side_pills(
         pill_y,
         metrics_pill_w,
         PILL_HEIGHT,
-        PILL_BG,
+        colors.pill,
         PILL_BORDER,
     );
 
@@ -300,8 +301,8 @@ fn paint_side_pills(
     let ram_label_x = divider_x + divider_w + DIVIDER_GAP;
     let ram_val_x = ram_label_x + ram_label_w + LABEL_VALUE_GAP;
 
-    text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
-    text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+    text.draw_baseline(pixmap, "CPU", cpu_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
+    text.draw_baseline(pixmap, cpu_val, cpu_val_x, baseline, METRIC_FONT_SIZE, colors.text);
     fill_rect_rounded(
         pixmap,
         divider_x,
@@ -311,8 +312,8 @@ fn paint_side_pills(
         0.5,
         DIVIDER_COLOR,
     );
-    text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, TEXT_GOLD);
-    text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, TEXT_LIGHT);
+    text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
+    text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, colors.text);
 
     let mut left_end = METRICS_PILL_X + metrics_pill_w;
 
@@ -325,7 +326,7 @@ fn paint_side_pills(
         let ws_pill_x = left_end + PILL_GAP;
         let item_y = pill_y + (PILL_HEIGHT - WS_ITEM_H) * 0.5;
 
-        draw_pill(pixmap, ws_pill_x, pill_y, ws_pill_w, PILL_HEIGHT, PILL_BG, PILL_BORDER);
+        draw_pill(pixmap, ws_pill_x, pill_y, ws_pill_w, PILL_HEIGHT, colors.pill, PILL_BORDER);
 
         for (i, ws) in workspaces_list.iter().enumerate() {
             let ix = ws_pill_x + WS_PILL_PAD_X + i as f32 * (WS_ITEM_W + WS_ITEM_GAP);
@@ -357,13 +358,14 @@ fn paint_side_pills(
                 WS_ITEM_W,
                 WS_ITEM_H,
                 WS_ITEM_H * 0.5,
-                TEXT_GOLD,
+                colors.accent,
             );
         } else {
             *ws_indicator_x = None;
         }
 
         let ws_base = text.centered_baseline(h, WS_FONT_SIZE);
+        let active_text_color = colors.contrast_on_accent();
         let mut id_buf = String::with_capacity(4);
         for (i, ws) in workspaces_list.iter().enumerate() {
             id_buf.clear();
@@ -372,11 +374,11 @@ fn paint_side_pills(
             let tw = text.measure(&id_buf, WS_FONT_SIZE);
             let tx = ix + (WS_ITEM_W - tw) * 0.5;
             let color = if ws.active {
-                TEXT_DARK
+                active_text_color
             } else if ws.windows > 0 {
-                TEXT_LIGHT
+                colors.text
             } else {
-                TEXT_MUTED
+                colors.muted
             };
             text.draw_baseline(pixmap, &id_buf, tx, ws_base, WS_FONT_SIZE, color);
         }
@@ -397,7 +399,7 @@ fn paint_side_pills(
         pill_y,
         clock_pill_w,
         PILL_HEIGHT,
-        PILL_BG,
+        colors.pill,
         PILL_BORDER,
     );
     text.draw_centered_y(
@@ -406,52 +408,105 @@ fn paint_side_pills(
         clock_pill_x + PILL_PAD_X,
         h,
         CLOCK_FONT_SIZE,
-        TEXT_LIGHT,
+        colors.text,
     );
 
-    let mut right_start = clock_pill_x;
+    // ---- Right status pill: [Network | Battery] or standalone [Network] ----
+    let net_icon_w = NETWORK_ICON_WIDTH * NETWORK_ICON_SCALE;
+    let net_alert = matches!(network.kind, NetworkKind::Offline) || network.limited;
 
-    // ---- Optional battery pill next to the clock ----
-    if let Some(bat) = battery {
+    let right_start = if let Some(bat) = battery {
         let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
         let charging = bat.state == "Charging";
         let low = pct_num <= 15.0 && !charging;
 
-        let border = if low {
-            PILL_BORDER_RED
+        let border = if low || net_alert {
+            colors.danger_border()
         } else if charging {
-            PILL_BORDER_GOLD
+            colors.accent_border()
         } else {
             PILL_BORDER
         };
-        let label_color = if low { TEXT_RED } else { TEXT_LIGHT };
+        let label_color = if low { colors.danger } else { colors.text };
 
-        let icon_w = 26.0 * BATTERY_ICON_SCALE;
+        let bat_icon_w = 26.0 * BATTERY_ICON_SCALE;
         let bat_text_w = text.measure(battery_text, METRIC_FONT_SIZE);
-        let bat_pill_w = PILL_PAD_X * 2.0 + icon_w + BATTERY_TEXT_GAP + bat_text_w;
-        let bat_pill_x = clock_pill_x - PILL_GAP - bat_pill_w;
+        let status_pill_w = PILL_PAD_X * 2.0
+            + net_icon_w
+            + DIVIDER_GAP * 2.0
+            + divider_w
+            + bat_icon_w
+            + BATTERY_TEXT_GAP
+            + bat_text_w;
+        let status_pill_x = clock_pill_x - PILL_GAP - status_pill_w;
 
-        draw_pill(pixmap, bat_pill_x, pill_y, bat_pill_w, PILL_HEIGHT, PILL_BG, border);
+        draw_pill(
+            pixmap,
+            status_pill_x,
+            pill_y,
+            status_pill_w,
+            PILL_HEIGHT,
+            colors.pill,
+            border,
+        );
 
-        let drawn_w = draw_battery(
+        let net_x = status_pill_x + PILL_PAD_X;
+        let drawn_net_w =
+            draw_network_colored(pixmap, network, elapsed, net_x, h * 0.5, NETWORK_ICON_SCALE, colors);
+        let sep_x = net_x + drawn_net_w + DIVIDER_GAP;
+        fill_rect_rounded(
+            pixmap,
+            sep_x,
+            pill_y + 6.5,
+            divider_w,
+            PILL_HEIGHT - 13.0,
+            0.5,
+            DIVIDER_COLOR,
+        );
+
+        let bat_x = sep_x + divider_w + DIVIDER_GAP;
+        let drawn_bat_w = draw_battery_colored(
             pixmap,
             &bat.percent,
             &bat.state,
-            bat_pill_x + PILL_PAD_X,
+            bat_x,
             h * 0.5,
             BATTERY_ICON_SCALE,
+            colors.accent_rgb(),
+            colors.danger_rgb(),
         );
         text.draw_baseline(
             pixmap,
             battery_text,
-            bat_pill_x + PILL_PAD_X + drawn_w + BATTERY_TEXT_GAP,
+            bat_x + drawn_bat_w + BATTERY_TEXT_GAP,
             baseline,
             METRIC_FONT_SIZE,
             label_color,
         );
 
-        right_start = bat_pill_x;
-    }
+        status_pill_x
+    } else {
+        let border = if net_alert {
+            colors.danger_border()
+        } else {
+            PILL_BORDER
+        };
+        let net_pill_w = PILL_PAD_X * 2.0 + net_icon_w;
+        let net_pill_x = clock_pill_x - PILL_GAP - net_pill_w;
+
+        draw_pill(pixmap, net_pill_x, pill_y, net_pill_w, PILL_HEIGHT, colors.pill, border);
+        draw_network_colored(
+            pixmap,
+            network,
+            elapsed,
+            net_pill_x + PILL_PAD_X,
+            h * 0.5,
+            NETWORK_ICON_SCALE,
+            colors,
+        );
+
+        net_pill_x
+    };
 
     (left_end + ISLAND_MARGIN_X, right_start - ISLAND_MARGIN_X)
 }
@@ -501,6 +556,11 @@ impl Bar {
         format_percent(&mut self.ram_text, ram_percent());
         self.battery = battery_info();
         format_battery_text(&mut self.battery_text, self.battery.as_ref());
+        self.network = network_info();
+        if let Some(cfg) = self.config_watcher.reload_if_changed() {
+            self.colors = cfg.colors;
+            self.island.set_colors(cfg.colors);
+        }
         self.clock_text = clock_time();
         self.island.refresh();
     }
@@ -547,8 +607,16 @@ impl Bar {
         let Some(pixmap) = self.pixmap.as_mut() else {
             return;
         };
-        paint_background(pixmap);
-        draw_cat(pixmap, &self.cat_state, elapsed, CAT_X, CAT_BASE_Y, CAT_SCALE);
+        paint_background(pixmap, self.colors.background);
+        draw_cat_colored(
+            pixmap,
+            &self.cat_state,
+            elapsed,
+            CAT_X,
+            CAT_BASE_Y,
+            CAT_SCALE,
+            self.colors.accent_rgb(),
+        );
         let (island_min_x, island_max_x) = paint_side_pills(
             pixmap,
             &mut self.text,
@@ -560,8 +628,11 @@ impl Bar {
             self.hovered_ws,
             &mut self.ws_indicator_x,
             &mut self.ws_indicator_target,
+            self.network,
+            elapsed,
             self.battery.as_ref(),
             &self.battery_text,
+            &self.colors,
         );
         self.island.draw(
             pixmap,
@@ -612,6 +683,9 @@ impl Bar {
         if self.last_sample.elapsed() >= METRICS_POLL_INTERVAL {
             self.last_sample = Instant::now();
             self.sample_metrics();
+            force_draw = true;
+        }
+        if self.island.poll_art() {
             force_draw = true;
         }
         let draw_elapsed = self.last_draw.elapsed();
@@ -679,7 +753,11 @@ pub fn run() -> Result<(), String> {
     let battery = battery_info();
     format_battery_text(&mut battery_text, battery.as_ref());
 
+    let config_watcher = ConfigWatcher::load_and_init();
+    let colors = config_watcher.config().colors;
+
     let mut island = Island::new();
+    island.set_colors(colors);
     island.refresh();
 
     let mut bar = Bar {
@@ -710,6 +788,9 @@ pub fn run() -> Result<(), String> {
         ws_indicator_target: None,
         battery,
         battery_text,
+        network: network_info(),
+        config_watcher,
+        colors,
         clock_text: clock_time(),
         cpu_text,
         ram_text,
@@ -938,14 +1019,15 @@ mod tests {
     #[test]
     fn paint_background_fills_center_and_rounds_corners() {
         let mut pixmap = Pixmap::new(100, HEIGHT).expect("valid pixmap");
-        paint_background(&mut pixmap);
+        let bg = Colors::default().background;
+        paint_background(&mut pixmap, bg);
 
         let corner = pixmap.pixel(0, 0).expect("corner pixel");
         assert_eq!(corner.alpha(), 0);
 
         let center = pixmap.pixel(50, HEIGHT / 2).expect("center pixel");
-        assert_eq!(center.alpha(), BACKGROUND.3);
-        assert!(center.red() > 0 && center.red() <= BACKGROUND.0);
+        assert_eq!(center.alpha(), bg.3);
+        assert!(center.red() > 0 && center.red() <= bg.0);
     }
 
     #[test]
@@ -984,6 +1066,12 @@ mod tests {
             state: "Discharging".to_string(),
         };
 
+        let net_wifi = NetworkStatus {
+            kind: NetworkKind::Wifi { strength: 82 },
+            limited: false,
+            vpn: true,
+        };
+        let colors = Colors::default();
         let (min_x_full, max_x_full) = paint_side_pills(
             &mut pixmap,
             &mut renderer,
@@ -995,8 +1083,11 @@ mod tests {
             None,
             &mut ind_x,
             &mut ind_target,
+            net_wifi,
+            0.0,
             Some(&bat),
             "85%",
+            &colors,
         );
 
         assert_eq!(hits.len(), 3);
@@ -1017,13 +1108,23 @@ mod tests {
             None,
             &mut None,
             &mut None,
+            NetworkStatus {
+                kind: NetworkKind::Ethernet,
+                limited: false,
+                vpn: false,
+            },
+            0.0,
             None,
             "",
+            &colors,
         );
 
         assert!(empty_hits.is_empty());
         assert!(min_x_full > min_x_min, "workspaces pill should expand left bounds");
-        assert!(max_x_full < max_x_min, "battery pill should shrink right bounds");
+        assert!(
+            max_x_full < max_x_min,
+            "combined network+battery pill should be wider than standalone network pill"
+        );
         assert!(max_x_full - min_x_full > 400.0);
     }
 
@@ -1075,7 +1176,7 @@ mod tests {
         );
         let scenarios: [Scenario; 4] = [
             (
-                "Awake — playing · workspaces · battery 85%",
+                "gold (default) — Awake · playing · Wi-Fi + VPN · battery 85%",
                 State::Awake,
                 1.2,
                 "24%",
@@ -1092,7 +1193,7 @@ mod tests {
                 }),
             ),
             (
-                "Sleeping — idle island · desktop (no battery)",
+                "tokyo-night — Sleeping · idle · desktop standalone Ethernet pill",
                 State::Sleeping,
                 2.5,
                 "6%",
@@ -1103,7 +1204,7 @@ mod tests {
                 None,
             ),
             (
-                "Walking — paused · charging 42%",
+                "catppuccin — Walking · paused · Wi-Fi fair · charging 42%",
                 State::Walking,
                 0.3,
                 "54%",
@@ -1120,7 +1221,7 @@ mod tests {
                 }),
             ),
             (
-                "Agitated — compact truncated title · low battery 12%",
+                "emerald — Agitated · truncated title · offline · low battery 12%",
                 State::Agitated,
                 0.2,
                 "88%",
@@ -1165,10 +1266,46 @@ mod tests {
             let mut bat_text = String::new();
             format_battery_text(&mut bat_text, bat.as_ref());
 
+            let colors = match idx {
+                1 => Colors::preset("tokyo-night").unwrap(),
+                2 => Colors::preset("catppuccin").unwrap(),
+                3 => Colors::preset("emerald").unwrap(),
+                _ => Colors::default(),
+            };
             let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
-            paint_background(&mut bar_pm);
-            draw_cat(&mut bar_pm, &state, anim_t, CAT_X, CAT_BASE_Y, CAT_SCALE);
+            paint_background(&mut bar_pm, colors.background);
+            draw_cat_colored(
+                &mut bar_pm,
+                &state,
+                anim_t,
+                CAT_X,
+                CAT_BASE_Y,
+                CAT_SCALE,
+                colors.accent_rgb(),
+            );
             let mut hits = Vec::new();
+            let net = match idx {
+                0 => NetworkStatus {
+                    kind: NetworkKind::Wifi { strength: 90 },
+                    limited: false,
+                    vpn: true,
+                },
+                1 => NetworkStatus {
+                    kind: NetworkKind::Ethernet,
+                    limited: false,
+                    vpn: false,
+                },
+                2 => NetworkStatus {
+                    kind: NetworkKind::Wifi { strength: 45 },
+                    limited: false,
+                    vpn: false,
+                },
+                _ => NetworkStatus {
+                    kind: NetworkKind::Offline,
+                    limited: false,
+                    vpn: false,
+                },
+            };
             let (min_x, max_x) = paint_side_pills(
                 &mut bar_pm,
                 &mut text,
@@ -1180,12 +1317,35 @@ mod tests {
                 None,
                 &mut None,
                 &mut None,
+                net,
+                anim_t,
                 bat.as_ref(),
                 &bat_text,
+                &colors,
             );
 
             let mut island = Island::new();
+            island.set_colors(colors);
             island.set_track(track);
+            let art = match idx {
+                0 => Some(sample_album_art(
+                    (195, 55, 165),
+                    (255, 140, 66),
+                    (82, 42, 165),
+                )),
+                2 => Some(sample_album_art(
+                    (242, 118, 152),
+                    (250, 198, 110),
+                    (118, 72, 178),
+                )),
+                3 => Some(sample_album_art(
+                    (28, 195, 170),
+                    (46, 120, 235),
+                    (125, 52, 196),
+                )),
+                _ => None,
+            };
+            island.set_art(art);
             island.snap_animations();
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
 
@@ -1199,7 +1359,8 @@ mod tests {
             );
         }
 
-        canvas.save_png("assets/preview-v0.1.0-beta.3.png").unwrap();
+        std::fs::create_dir_all("assets/v0.1.0-beta.4").unwrap();
+        canvas.save_png("assets/v0.1.0-beta.4/preview.png").unwrap();
     }
 
     #[test]
@@ -1209,7 +1370,7 @@ mod tests {
         use std::process::Command;
         use tiny_skia::{Color, GradientStop, LinearGradient, Point, SpreadMode};
 
-        let bar_w: u32 = 960;
+        let bar_w: u32 = 1040;
         let pad_x: u32 = 20;
         let pad_y: u32 = 20;
         let canvas_w = bar_w + pad_x * 2;
@@ -1314,6 +1475,25 @@ mod tests {
                     _ => None,
                 };
                 island.set_track(track);
+                let art = match stage {
+                    1 => Some(sample_album_art(
+                        (195, 55, 165),
+                        (255, 140, 66),
+                        (82, 42, 165),
+                    )),
+                    2 => Some(sample_album_art(
+                        (42, 182, 245),
+                        (122, 92, 250),
+                        (235, 78, 158),
+                    )),
+                    3 => Some(sample_album_art(
+                        (242, 118, 152),
+                        (250, 198, 110),
+                        (118, 72, 178),
+                    )),
+                    _ => None,
+                };
+                island.set_art(art);
             } else if stage == 1 && frame % fps == 0 {
                 let elapsed = (t - 1.1).max(0.0) as u64;
                 island.set_track(Some(Track {
@@ -1360,10 +1540,51 @@ mod tests {
             let mut bat_text = String::new();
             format_battery_text(&mut bat_text, Some(&bat));
 
+            let colors = match stage {
+                2 => Colors::preset("tokyo-night").unwrap(),
+                3 => Colors::preset("catppuccin").unwrap(),
+                _ => Colors::default(),
+            };
+            island.set_colors(colors);
             let mut bar_pm = Pixmap::new(bar_w, HEIGHT).unwrap();
-            paint_background(&mut bar_pm);
-            draw_cat(&mut bar_pm, &cat_state, t, CAT_X, CAT_BASE_Y, CAT_SCALE);
+            paint_background(&mut bar_pm, colors.background);
+            draw_cat_colored(
+                &mut bar_pm,
+                &cat_state,
+                t,
+                CAT_X,
+                CAT_BASE_Y,
+                CAT_SCALE,
+                colors.accent_rgb(),
+            );
             let mut hits = Vec::new();
+            let net = match stage {
+                0 => NetworkStatus {
+                    kind: NetworkKind::Wifi { strength: 88 },
+                    limited: false,
+                    vpn: false,
+                },
+                1 => NetworkStatus {
+                    kind: NetworkKind::Wifi { strength: 88 },
+                    limited: false,
+                    vpn: true,
+                },
+                2 => NetworkStatus {
+                    kind: NetworkKind::Ethernet,
+                    limited: false,
+                    vpn: true,
+                },
+                3 => NetworkStatus {
+                    kind: NetworkKind::Wifi { strength: 35 },
+                    limited: true,
+                    vpn: false,
+                },
+                _ => NetworkStatus {
+                    kind: NetworkKind::Offline,
+                    limited: false,
+                    vpn: false,
+                },
+            };
             let (min_x, max_x) = paint_side_pills(
                 &mut bar_pm,
                 &mut text,
@@ -1375,8 +1596,11 @@ mod tests {
                 None,
                 &mut ws_ind_x,
                 &mut ws_ind_target,
+                net,
+                t,
                 Some(&bat),
                 &bat_text,
+                &colors,
             );
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
 
@@ -1394,6 +1618,7 @@ mod tests {
             frame_pm.save_png(&frame_path).unwrap();
         }
 
+        std::fs::create_dir_all("assets/v0.1.0-beta.4").unwrap();
         let input_pattern = frames_dir.join("frame_%04d.png");
         let status = Command::new("ffmpeg")
             .args([
@@ -1406,12 +1631,40 @@ mod tests {
                 "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/preview-v0.1.0-beta.3.gif",
+                "assets/v0.1.0-beta.4/preview.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
 
         let _ = std::fs::remove_dir_all(&frames_dir);
-        assert!(status.success(), "ffmpeg failed to encode assets/preview.gif");
+        assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0-beta.4/preview.gif");
+    }
+
+    fn sample_album_art(
+        c1: (u8, u8, u8),
+        c2: (u8, u8, u8),
+        c3: (u8, u8, u8),
+    ) -> crate::data::album_art::AlbumArt {
+        let (w, h) = (64usize, 64usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let fy = y as f32 / (h - 1) as f32;
+            for x in 0..w {
+                let fx = x as f32 / (w - 1) as f32;
+                let dx = fx - 0.72;
+                let dy = fy - 0.42;
+                let glow = (1.0 - (dx * dx + dy * dy).sqrt() * 2.2).clamp(0.0, 1.0);
+                let r = c1.0 as f32 * (1.0 - fx) + c3.0 as f32 * fx * (1.0 - fy) + c2.0 as f32 * glow;
+                let g = c1.1 as f32 * (1.0 - fx) + c3.1 as f32 * fx * (1.0 - fy) + c2.1 as f32 * glow;
+                let b = c1.2 as f32 * (1.0 - fx) + c3.2 as f32 * fx * (1.0 - fy) + c2.2 as f32 * glow;
+                let i = (y * w + x) * 4;
+                rgba[i] = r.round().clamp(0.0, 255.0) as u8;
+                rgba[i + 1] = g.round().clamp(0.0, 255.0) as u8;
+                rgba[i + 2] = b.round().clamp(0.0, 255.0) as u8;
+                rgba[i + 3] = 255;
+            }
+        }
+        crate::data::album_art::AlbumArt::from_rgba_blurred(&rgba, w as u32, h as u32)
+            .expect("valid sample art")
     }
 }

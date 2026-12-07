@@ -17,29 +17,35 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/preview-v0.1.0-beta.3.gif" alt="Prévia animada do Astatine (v0.1.0-beta.3)" width="100%" />
+  <img src="assets/v0.1.0-beta.4/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.4)" width="100%" />
   <br />
-  <sub>Prévia animada da tag <code>v0.1.0-beta.3</code> (layout compacto em pílulas, workspaces do Hyprland e animações da ilha)</sub>
+  <sub>Prévia animada da <code>v0.1.0-beta.4</code> (ícones de rede, troca de temas, workspaces e animações da ilha)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/preview-v0.1.0-beta.3.png" alt="Prévia estática do Astatine (v0.1.0-beta.3)" width="100%" />
+  <img src="assets/v0.1.0-beta.4/preview.png" alt="Prévia estática do Astatine (v0.1.0-beta.4)" width="100%" />
   <br />
-  <sub>Prévia estática da tag <code>v0.1.0-beta.3</code> (todos os estados do gato, ilha, workspaces e bateria)</sub>
+  <sub>Prévia estática da <code>v0.1.0-beta.4</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + estados de rede e bateria)</sub>
 </p>
 
 <details>
-  <summary>Prévia anterior (<code>v0.1.0-beta.2</code>)</summary>
+  <summary>Prévias anteriores (<code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
   <p align="center">
-    <img src="assets/preview-v0.1.0-beta.2.png" alt="Prévia do Astatine (v0.1.0-beta.2)" width="100%" />
+    <strong><code>v0.1.0-beta.3</code></strong><br />
+    <img src="assets/v0.1.0-beta.3/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.3)" width="100%" />
+    <img src="assets/v0.1.0-beta.3/preview.png" alt="Prévia do Astatine (v0.1.0-beta.3)" width="100%" />
+  </p>
+  <p align="center">
+    <strong><code>v0.1.0-beta.2</code></strong><br />
+    <img src="assets/v0.1.0-beta.2/preview.png" alt="Prévia do Astatine (v0.1.0-beta.2)" width="100%" />
   </p>
 </details>
 
 ## Recursos
 
 - **Esquerda**: Gato animado fora das pílulas, pílula unificada `CPU xx% | RAM xx%` e pílula de workspaces do Hyprland clicáveis (com indicador dourado deslizante)
-- **Centro**: Pílula compacta e animada da ilha multitarefas (expande/recolhe suavemente ao surgir ou sumir mídia, desliza/fade ao trocar de faixa, controles MPRIS clicáveis, tempo e barra de progresso; preparada para futuros modos como pesquisa)
-- **Direita**: Pílula de bateria (oculta automaticamente em desktops, com raio ao carregar e alerta vermelho em bateria baixa) ao lado da pílula do relógio (`HH:MM`)
+- **Centro**: Ilha multitarefas animada que expande exibindo a capa desfocada da música (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `https://` assíncrono) com degradê suave até o fundo preto atrás dos botões, transição deslizante na troca de faixa, tempo e barra de progresso; preparada para futuros modos como pesquisa
+- **Direita**: Ícone de rede (Ethernet, força do Wi-Fi, dados móveis/tethering, selo de VPN, conectando, modo avião, rota limitada e offline) junto à pílula de bateria (ou em pílula própria em desktops sem bateria), ao lado da pílula do relógio (`HH:MM`)
 
 ## Instalação (sem precisar instalar Rust)
 
@@ -86,6 +92,26 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
    layerrule = ignorealpha 0.3, astatine
    ```
 3. Recarregue o Hyprland ou inicie uma nova sessão.
+
+## Configuração (Cores e Temas)
+
+Na primeira execução, o Astatine cria automaticamente `~/.config/astatine/config.toml` (respeitando `$XDG_CONFIG_HOME`). Ao salvar o arquivo, as cores são atualizadas ao vivo (*hot-reload*) sem precisar reiniciar a barra.
+
+```toml
+# Temas prontos: "gold", "tokyo-night", "catppuccin", "rose-pine", "nord", "emerald", "crimson"
+theme = "gold"
+
+[colors]
+# Sobrescritas opcionais (#RGB, #RGBA, #RRGGBB ou #RRGGBBAA)
+accent = "#D4AF37"
+background = "#121212AA"
+pill = "#202024DA"
+text = "#F2F2F2"
+muted = "#9B9BA6"
+danger = "#E54B4B"
+warning = "#E8AD44"
+vpn = "#78D2E1"
+```
 
 ## Como publicar uma nova Release (mantenedores)
 
