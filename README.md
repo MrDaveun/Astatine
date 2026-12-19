@@ -17,19 +17,24 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.5/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.5)" width="100%" />
+  <img src="assets/v0.6.0-beta/preview.gif" alt="Astatine Animated Preview (v0.6.0-beta)" width="100%" />
   <br />
-  <sub>Animated preview of <code>v0.1.0-beta.5</code> (expandable rectangular music card, spring animations, blurred album art &amp; simulated Hyprland glass blur)</sub>
+  <sub>Animated preview of <code>v0.6.0-beta</code> (expandable CPU/RAM details card, sharper expanded album art, animated cat state transitions &amp; simulated Hyprland glass blur)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.5/preview.png" alt="Astatine Static Preview (v0.1.0-beta.5)" width="100%" />
+  <img src="assets/v0.6.0-beta/preview.png" alt="Astatine Static Preview (v0.6.0-beta)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.1.0-beta.5</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + expanded/compact music states &amp; frosted glass blur)</sub>
+  <sub>Static preview of <code>v0.6.0-beta</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + expanded CPU/RAM panel, sharper cover art &amp; frosted glass blur)</sub>
 </p>
 
 <details>
-  <summary>Previous previews (<code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Previous previews (<code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.1.0-beta.5</code></strong><br />
+    <img src="assets/v0.1.0-beta.5/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.5)" width="100%" />
+    <img src="assets/v0.1.0-beta.5/preview.png" alt="Astatine Preview (v0.1.0-beta.5)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.4</code></strong><br />
     <img src="assets/v0.1.0-beta.4/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.4)" width="100%" />
@@ -48,10 +53,10 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
 
 ## Features
 
-- **Left**: Animated cat sitting outside the pills, combined `CPU xx% | RAM xx%` pill, and clickable Hyprland workspaces pill (with sliding active indicator)
-- **Center**: Animated multitasking music island powered by MPRIS that smoothly morphs downward into a **rectangular card** on hover or click (configurable via `expand = "hover" | "click" | "always" | "never"`). Displays pre-blurred album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `http(s)://` via `curl`) with a seamless feathered left edge and horizontal gradient to pure black behind the title, artist, and media controls (`⏮ ⏯ ⏭`). Uses a tight Wayland `wl_region` input mask so transparent space beside the expanded card stays click-through to windows underneath, without shifting Hyprland's exclusive zone
+- **Left**: Balanced animated cat with smooth state transitions (`Sleeping`, `Awake`, `Walking`, `Agitated`), clickable `CPU xx% | RAM xx%` pill that expands into a **details card** (CPU history sparkline, per-core bars, frequency, temperature, load average, segmented RAM bar, buffers, available memory, and swap), and clickable Hyprland workspaces pill (with sliding active indicator)
+- **Center**: Animated multitasking music island powered by MPRIS that smoothly morphs downward into a **rectangular card** on hover or click (configurable via `expand = "hover" | "click" | "always" | "never"`). Cross-fades from blurred album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `http(s)://` via `curl`) in compact mode to a sharper `96×96` cover when expanded, with a seamless feathered left edge and horizontal gradient to pure black behind the title, artist, and media controls (`⏮ ⏯ ⏭`). Uses a tight Wayland `wl_region` input mask so transparent space beside expanded cards stays click-through to windows underneath, without shifting Hyprland's exclusive zone
 - **Right**: Network status icon (Ethernet, Wi-Fi 5-tier signal strength, cellular/tethering, VPN badge, connecting pulse, airplane mode, limited route, offline) paired with the battery pill (or standalone on desktops without a battery), next to the local clock pill (`HH:MM`)
-- **Refined motion**: Critically-damped spring expansion, staggered card reveal, smooth artwork cross-fade with subtle scale settle, per-button hover fades, and configurable animation speed
+- **Refined motion**: Critically-damped spring expansion for both cards, staggered card reveal, morph/hop cat transitions, smooth artwork focus cross-fade, per-button hover fades, and configurable animation speed
 
 ## Install (no Rust required)
 
@@ -148,8 +153,8 @@ speed = 1.0                # 0.25..=3.0
 Pushing a version tag (`v*`) automatically runs tests, compiles the `x86_64-unknown-linux-gnu` release binary, and publishes `astatine-x86_64-linux.tar.gz` to GitHub Releases:
 
 ```bash
-git tag v0.1.0-beta.5
-git push origin v0.1.0-beta.5
+git tag v0.6.0-beta
+git push origin v0.6.0-beta
 ```
 
 ## Build from source

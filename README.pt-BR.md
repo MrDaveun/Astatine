@@ -17,19 +17,24 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.5/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.5)" width="100%" />
+  <img src="assets/v0.6.0-beta/preview.gif" alt="Prévia animada do Astatine (v0.6.0-beta)" width="100%" />
   <br />
-  <sub>Prévia animada da <code>v0.1.0-beta.5</code> (cartão retangular expansível, animações com mola, capa desfocada e blur de vidro simulado)</sub>
+  <sub>Prévia animada da <code>v0.6.0-beta</code> (cartão expansível de CPU/RAM, capa mais nítida ao expandir, transições animadas do gato e blur de vidro simulado)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.1.0-beta.5/preview.png" alt="Prévia estática do Astatine (v0.1.0-beta.5)" width="100%" />
+  <img src="assets/v0.6.0-beta/preview.png" alt="Prévia estática do Astatine (v0.6.0-beta)" width="100%" />
   <br />
-  <sub>Prévia estática da <code>v0.1.0-beta.5</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + estados expandido/compacto e blur fosco)</sub>
+  <sub>Prévia estática da <code>v0.6.0-beta</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + painel de CPU/RAM expandido, capa mais nítida e blur fosco)</sub>
 </p>
 
 <details>
-  <summary>Prévias anteriores (<code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Prévias anteriores (<code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.1.0-beta.5</code></strong><br />
+    <img src="assets/v0.1.0-beta.5/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.5)" width="100%" />
+    <img src="assets/v0.1.0-beta.5/preview.png" alt="Prévia do Astatine (v0.1.0-beta.5)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.4</code></strong><br />
     <img src="assets/v0.1.0-beta.4/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.4)" width="100%" />
@@ -48,10 +53,10 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
 
 ## Recursos
 
-- **Esquerda**: Gato animado fora das pílulas, pílula unificada `CPU xx% | RAM xx%` e pílula de workspaces do Hyprland clicáveis (com indicador ativo deslizante)
-- **Centro**: Ilha multitarefas de música via MPRIS que expande suavemente para baixo em um **cartão retangular** ao passar o mouse ou clicar (configurável via `expand = "hover" | "click" | "always" | "never"`). Exibe a capa desfocada (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `http(s)://` assíncrono via `curl`) com borda esquerda suavizada e degradê horizontal até o preto puro atrás do título, artista e botões (`⏮ ⏯ ⏭`). Usa `wl_region` no Wayland para que as áreas transparentes ao lado do cartão expandido deixem os cliques passarem normalmente para as janelas abaixo, sem empurrar a *exclusive zone*
+- **Esquerda**: Gato animado fora das pílulas com proporções equilibradas e transições suaves (`Sleeping`, `Awake`, `Walking`, `Agitated`), pílula unificada `CPU xx% | RAM xx%` clicável que expande em um **cartão de detalhes** (gráfico de histórico de CPU, uso por núcleo, frequência, temperatura, load average, barra segmentada de RAM, buffers, disponível e swap) e pílula de workspaces do Hyprland clicáveis (com indicador ativo deslizante)
+- **Centro**: Ilha multitarefas de música via MPRIS que expande suavemente para baixo em um **cartão retangular** ao passar o mouse ou clicar (configurável via `expand = "hover" | "click" | "always" | "never"`). Faz transição da capa desfocada (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `http(s)://` assíncrono via `curl`) no modo compacto para uma camada mais nítida (`96×96`) ao expandir, com borda esquerda suavizada e degradê horizontal até o preto puro atrás do título, artista e botões (`⏮ ⏯ ⏭`). Usa `wl_region` no Wayland para que as áreas transparentes ao lado dos cartões expandidos deixem os cliques passarem normalmente para as janelas abaixo, sem empurrar a *exclusive zone*
 - **Direita**: Ícone de rede (Ethernet, Wi-Fi com 5 níveis de sinal, dados móveis/tethering, selo de VPN, conectando, modo avião, rota limitada e offline) junto à pílula de bateria (ou em pílula própria em desktops sem bateria), ao lado da pílula do relógio (`HH:MM`)
-- **Animações refinadas**: Expansão com mola amortecida, entrada escalonada do conteúdo, *cross-fade* da capa com ajuste suave de escala, *fade* no hover de cada botão e velocidade configurável
+- **Animações refinadas**: Expansão com mola amortecida nos dois cartões, entrada escalonada do conteúdo, transições do gato (morph/salto), foco gradual da capa, *fade* no hover de cada botão e velocidade configurável
 
 ## Instalação (sem precisar instalar Rust)
 
@@ -148,8 +153,8 @@ speed = 1.0                # 0.25..=3.0
 Ao enviar uma tag começando com `v` (`v*`), o GitHub Actions roda os testes automaticamente, compila o binário `x86_64-unknown-linux-gnu` e anexa `astatine-x86_64-linux.tar.gz` em **Releases**:
 
 ```bash
-git tag v0.1.0-beta.5
-git push origin v0.1.0-beta.5
+git tag v0.6.0-beta
+git push origin v0.6.0-beta
 ```
 
 ## Compilar a partir do código-fonte

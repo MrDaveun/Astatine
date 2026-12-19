@@ -1345,7 +1345,6 @@ impl ProvidesRegistryState for Bar {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cat::draw_cat_colored;
     use super::*;
 
     #[test]
@@ -1669,6 +1668,7 @@ mod tests {
         bar_h: u32,
         bar_radius: f32,
         expanded_card: Option<(f32, f32, f32, f32, f32)>,
+        second_card: Option<(f32, f32, f32, f32, f32)>,
     ) {
         let fx = dst_x as f32;
         let fy = dst_y as f32;
@@ -1681,12 +1681,13 @@ mod tests {
             canvas.fill_path(&shadow, &sp, FillRule::Winding, Transform::identity(), None);
         }
 
-        // Clipped frosted-glass backdrop inside the floating bar + any expanded card.
+        // Clipped frosted-glass backdrop inside the floating bar + any expanded cards.
         if let Some(mut mask) = tiny_skia::Mask::new(canvas.width(), canvas.height()) {
             if let Some(bar_path) = rounded_rect(fx, fy, bar_w as f32, bar_h as f32, bar_radius) {
                 mask.fill_path(&bar_path, FillRule::Winding, true, Transform::identity());
             }
-            if let Some((cx, cy, cw, ch, cr)) = expanded_card {
+            for card in [expanded_card, second_card].into_iter().flatten() {
+                let (cx, cy, cw, ch, cr) = card;
                 if let Some(card_path) = rounded_rect(fx + cx, fy + cy, cw, ch, cr) {
                     mask.fill_path(&card_path, FillRule::Winding, true, Transform::identity());
                 }
@@ -1730,11 +1731,12 @@ mod tests {
     #[ignore = "manual preview generator"]
     fn generate_preview_png() {
         use crate::data::music::Track;
+        use crate::data::ram::RamDetails;
 
         let bar_w: u32 = 1280;
         let pad_x: u32 = 24;
         let canvas_w = bar_w + pad_x * 2;
-        let row_heights: [u32; 4] = [132, 74, 132, 78];
+        let row_heights: [u32; 4] = [266, 74, 132, 78];
         let top_pad: u32 = 18;
         let canvas_h = top_pad * 2 + row_heights.iter().sum::<u32>();
 
@@ -1755,13 +1757,14 @@ mod tests {
             Option<(&'a str, &'a str)>,
             Option<Track>,
             bool, // expanded rectangular music card
+            bool, // expanded CPU/RAM details card
         );
         let scenarios: [Scenario; 4] = [
             (
-                "gold (default) — Expanded rectangular card · blurred Octocat cover · simulated Hyprland glass blur",
+                "gold (default) — Expanded CPU/RAM details card · sharper expanded Octocat cover · simulated glass blur",
                 State::Awake,
                 1.2,
-                "24%",
+                "28%",
                 "61%",
                 2,
                 "21:45",
@@ -1774,9 +1777,10 @@ mod tests {
                     length: 243,
                 }),
                 true,
+                true,
             ),
             (
-                "tokyo-night — Sleeping · idle · desktop standalone Ethernet pill · frosted glass backdrop",
+                "tokyo-night — Sleeping (balanced proportions) · idle · desktop standalone Ethernet pill",
                 State::Sleeping,
                 2.5,
                 "6%",
@@ -1786,9 +1790,10 @@ mod tests {
                 None,
                 None,
                 false,
+                false,
             ),
             (
-                "catppuccin — Expanded paused card · blurred warm cover · Wi-Fi fair · charging 42%",
+                "catppuccin — Expanded paused card · sharper warm cover · Wi-Fi fair · charging 42%",
                 State::Walking,
                 0.3,
                 "54%",
@@ -1804,9 +1809,10 @@ mod tests {
                     length: 212,
                 }),
                 true,
+                false,
             ),
             (
-                "emerald — Compact pill · truncated title · offline · low battery 12%",
+                "emerald — Agitated · compact pill · truncated title · offline · low battery 12%",
                 State::Agitated,
                 0.2,
                 "88%",
@@ -1822,12 +1828,15 @@ mod tests {
                     length: 260,
                 }),
                 false,
+                false,
             ),
         ];
 
         let mut row_y = top_pad;
-        for (idx, (caption, state, anim_t, cpu, ram, active_ws, clock, bat_spec, track, expanded)) in
-            scenarios.into_iter().enumerate()
+        for (
+            idx,
+            (caption, state, anim_t, cpu, ram, active_ws, clock, bat_spec, track, expanded, show_metrics),
+        ) in scenarios.into_iter().enumerate()
         {
             text.draw_baseline(
                 &mut canvas,
@@ -1886,12 +1895,45 @@ mod tests {
             island.set_expanded(expanded);
             island.snap_animations();
 
-            let surf_h = island.required_surface_height(HEIGHT);
+            let mut metrics_panel = MetricsPanel::new();
+            metrics_panel.set_colors(colors);
+            if show_metrics {
+                for s in [
+                    18.0, 22.0, 20.0, 26.0, 31.0, 29.0, 24.0, 22.0, 35.0, 42.0, 38.0, 33.0, 27.0,
+                    25.0, 28.0, 30.0,
+                ] {
+                    metrics_panel.push_cpu_sample(s);
+                }
+                let details = metrics_panel.cpu_details_mut();
+                details.cores = vec![24.0, 36.0, 18.0, 48.0, 29.0, 14.0, 31.0, 22.0];
+                details.load_avg = [1.24, 0.98, 0.72];
+                details.freq_ghz = Some(3.62);
+                details.temp_c = Some(52.0);
+                metrics_panel.set_ram_details(RamDetails {
+                    total_kib: 16 * 1024 * 1024,
+                    available_kib: 6_390_000,
+                    used_kib: 10_387_216,
+                    cached_kib: 2_621_440,
+                    buffers_kib: 327_680,
+                    swap_total_kib: 4 * 1024 * 1024,
+                    swap_used_kib: 900 * 1024,
+                });
+                metrics_panel.set_anchor_x(METRICS_PILL_X);
+                metrics_panel.toggle();
+                for _ in 0..40 {
+                    metrics_panel.advance(0.03);
+                }
+            }
+
+            let surf_h = island
+                .required_surface_height(HEIGHT)
+                .max(metrics_panel.required_surface_height(HEIGHT));
             let mut bar_pm = Pixmap::new(bar_w, surf_h).unwrap();
             paint_background_with_radius(&mut bar_pm, colors.background, RADIUS);
-            draw_cat_colored(
+            let cat_anim = CatAnimator::new(state);
+            draw_cat_animated(
                 &mut bar_pm,
-                &state,
+                &cat_anim,
                 anim_t,
                 CAT_X,
                 CAT_BASE_Y,
@@ -1921,7 +1963,7 @@ mod tests {
                     vpn: false,
                 },
             };
-            let (min_x, max_x) = paint_side_pills(
+            let (min_x, max_x) = paint_side_pills_inner(
                 &mut bar_pm,
                 &mut text,
                 clock,
@@ -1938,8 +1980,14 @@ mod tests {
                 &bat_text,
                 &colors,
                 &mods,
+                None,
+                false,
+                show_metrics,
             );
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
+            if show_metrics {
+                metrics_panel.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32);
+            }
 
             composite_with_backdrop_blur(
                 &mut canvas,
@@ -1951,25 +1999,28 @@ mod tests {
                 HEIGHT,
                 RADIUS,
                 island.expanded_rect(),
+                metrics_panel.expanded_rect(),
             );
             row_y += row_heights[idx];
         }
 
-        std::fs::create_dir_all("assets/v0.1.0-beta.5").unwrap();
-        canvas.save_png("assets/v0.1.0-beta.5/preview.png").unwrap();
+        std::fs::create_dir_all("assets/v0.6.0-beta").unwrap();
+        canvas.save_png("assets/v0.6.0-beta/preview.png").unwrap();
     }
 
     #[test]
     #[ignore = "manual preview generator"]
     fn generate_preview_gif() {
+        use crate::data::config::AnimationsConfig;
         use crate::data::music::Track;
+        use crate::data::ram::RamDetails;
         use std::process::Command;
 
-        let bar_w: u32 = 1040;
+        let bar_w: u32 = 1120;
         let pad_x: u32 = 20;
         let pad_top: u32 = 18;
-        let pad_bottom: u32 = 22;
-        let surf_h: u32 = 96;
+        let pad_bottom: u32 = 18;
+        let surf_h: u32 = 234;
         let canvas_w = bar_w + pad_x * 2;
         let canvas_h = pad_top + surf_h + pad_bottom;
 
@@ -1986,7 +2037,30 @@ mod tests {
 
         let mut text = TextRenderer::new().unwrap();
         let mods = ModulesConfig::default();
+        let anim_cfg = AnimationsConfig::default();
         let mut island = Island::new();
+        let mut metrics_panel = MetricsPanel::new();
+        metrics_panel.set_anchor_x(METRICS_PILL_X);
+        for s in [14.0, 18.0, 22.0, 25.0, 29.0, 24.0, 28.0, 32.0] {
+            metrics_panel.push_cpu_sample(s);
+        }
+        {
+            let d = metrics_panel.cpu_details_mut();
+            d.cores = vec![24.0, 38.0, 19.0, 46.0, 31.0, 16.0, 33.0, 27.0];
+            d.load_avg = [1.24, 0.98, 0.72];
+            d.freq_ghz = Some(3.62);
+            d.temp_c = Some(52.0);
+        }
+        metrics_panel.set_ram_details(RamDetails {
+            total_kib: 16 * 1024 * 1024,
+            available_kib: 6_390_000,
+            used_kib: 10_387_216,
+            cached_kib: 2_621_440,
+            buffers_kib: 327_680,
+            swap_total_kib: 4 * 1024 * 1024,
+            swap_used_kib: 900 * 1024,
+        });
+        let mut cat_anim = CatAnimator::new(State::Sleeping);
         let mut ws_ind_x: Option<f32> = None;
         let mut ws_ind_target: Option<f32> = None;
         let mut current_stage: u8 = 255;
@@ -1997,12 +2071,12 @@ mod tests {
             let t = frame as f32 * dt;
 
             // Timeline:
-            //   0: idle (No media)
-            //   1: appear compact with blurred Octocat cover
-            //   2: expand smoothly into full rectangular card (Octocat blurred cover + black button gradient)
-            //   3: track change inside expanded card (tokyo-night, synthwave cover cross-fade)
-            //   4: collapse back to compact paused pill (catppuccin, warm cover)
-            //   5: disappear back to idle (seamless loop)
+            //   0: idle (No media, Sleeping)
+            //   1: appear compact with blurred Octocat cover (Awake transition)
+            //   2: expand music card (sharper cover focuses in) + open CPU/RAM details card
+            //   3: track change inside expanded card (tokyo-night, Walking transition)
+            //   4: collapse both cards back to compact paused pill (catppuccin, Agitated morph)
+            //   5: disappear back to idle (seamless loop, Sleeping)
             let (stage, cat_state, cpu, ram, bat_spec): (
                 u8,
                 State,
@@ -2011,9 +2085,9 @@ mod tests {
                 (&str, &str),
             ) = if t < 1.0 {
                 (0, State::Sleeping, "8%", "46%", ("85", "Discharging"))
-            } else if t < 2.4 {
+            } else if t < 2.2 {
                 (1, State::Awake, "24%", "58%", ("85", "Discharging"))
-            } else if t < 4.6 {
+            } else if t < 4.7 {
                 (2, State::Awake, "28%", "60%", ("85", "Discharging"))
             } else if t < 6.4 {
                 (3, State::Walking, "54%", "71%", ("84", "Discharging"))
@@ -2037,13 +2111,16 @@ mod tests {
 
             if stage != current_stage {
                 current_stage = stage;
+                cat_anim.set_target(cat_state, true);
                 match stage {
                     0 | 5 => {
+                        metrics_panel.close();
                         island.set_expanded(false);
                         island.set_track(None);
                         island.set_art(None);
                     }
                     1 => {
+                        metrics_panel.close();
                         island.set_expanded(false);
                         island.set_track(Some(Track {
                             title: "Midnight City".to_string(),
@@ -2062,8 +2139,12 @@ mod tests {
                     }
                     2 => {
                         island.set_expanded(true);
+                        if !metrics_panel.is_open() {
+                            metrics_panel.toggle();
+                        }
                     }
                     3 => {
+                        metrics_panel.close();
                         island.set_expanded(true);
                         island.set_track(Some(Track {
                             title: "A Very Long Synthwave Track Title That Truncates Cleanly"
@@ -2080,6 +2161,7 @@ mod tests {
                         )));
                     }
                     4 => {
+                        metrics_panel.close();
                         island.set_expanded(false);
                         island.set_track(Some(Track {
                             title: "Resonance".to_string(),
@@ -2105,8 +2187,9 @@ mod tests {
                     position: 112 + elapsed * 14,
                     length: 243,
                 }));
+                metrics_panel.push_cpu_sample(24.0 + (elapsed as f32 * 5.0) % 18.0);
             } else if stage == 3 && frame % fps == 0 {
-                let elapsed = (t - 4.6).max(0.0) as u64;
+                let elapsed = (t - 4.7).max(0.0) as u64;
                 island.set_track(Some(Track {
                     title: "A Very Long Synthwave Track Title That Truncates Cleanly"
                         .to_string(),
@@ -2118,6 +2201,8 @@ mod tests {
             }
 
             island.advance(dt);
+            metrics_panel.advance(dt);
+            cat_anim.advance(dt, anim_cfg);
             if let (Some(curr), Some(target)) = (ws_ind_x, ws_ind_target) {
                 let diff = target - curr;
                 if diff.abs() < 0.35 {
@@ -2148,11 +2233,12 @@ mod tests {
                 _ => Colors::default(),
             };
             island.set_colors(colors);
+            metrics_panel.set_colors(colors);
             let mut bar_pm = Pixmap::new(bar_w, surf_h).unwrap();
             paint_background_with_radius(&mut bar_pm, colors.background, RADIUS);
-            draw_cat_colored(
+            draw_cat_animated(
                 &mut bar_pm,
-                &cat_state,
+                &cat_anim,
                 t,
                 CAT_X,
                 CAT_BASE_Y,
@@ -2187,7 +2273,7 @@ mod tests {
                     vpn: false,
                 },
             };
-            let (min_x, max_x) = paint_side_pills(
+            let (min_x, max_x) = paint_side_pills_inner(
                 &mut bar_pm,
                 &mut text,
                 "21:45",
@@ -2204,8 +2290,12 @@ mod tests {
                 &bat_text,
                 &colors,
                 &mods,
+                None,
+                false,
+                metrics_panel.is_open(),
             );
             island.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32, min_x, max_x);
+            metrics_panel.draw(&mut bar_pm, &mut text, bar_w as f32, HEIGHT as f32);
 
             let mut frame_pm = bg.clone();
             composite_with_backdrop_blur(
@@ -2218,13 +2308,14 @@ mod tests {
                 HEIGHT,
                 RADIUS,
                 island.expanded_rect(),
+                metrics_panel.expanded_rect(),
             );
 
             let frame_path = frames_dir.join(format!("frame_{frame:04}.png"));
             frame_pm.save_png(&frame_path).unwrap();
         }
 
-        std::fs::create_dir_all("assets/v0.1.0-beta.5").unwrap();
+        std::fs::create_dir_all("assets/v0.6.0-beta").unwrap();
         let input_pattern = frames_dir.join("frame_%04d.png");
         let status = Command::new("ffmpeg")
             .args([
@@ -2237,13 +2328,13 @@ mod tests {
                 "split[s0][s1];[s0]palettegen=max_colors=160:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/v0.1.0-beta.5/preview.gif",
+                "assets/v0.6.0-beta/preview.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
 
         let _ = std::fs::remove_dir_all(&frames_dir);
-        assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0-beta.5/preview.gif");
+        assert!(status.success(), "ffmpeg failed to encode assets/v0.6.0-beta/preview.gif");
     }
 
     fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {
