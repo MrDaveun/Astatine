@@ -50,8 +50,9 @@ impl Colors {
         let base_warning = (232, 173, 68, 255);
         let base_vpn = (120, 210, 225, 255);
 
-        match name.trim().to_ascii_lowercase().as_str() {
-            "gold" | "default" | "astatine" => Some(Self {
+        let name = name.trim();
+        if eq_any_ci(name, &["gold", "default", "astatine"]) {
+            Some(Self {
                 accent: (212, 175, 55, 255), // #D4AF37
                 background: (18, 18, 18, 170),
                 pill: (32, 32, 36, 218),
@@ -60,8 +61,9 @@ impl Colors {
                 danger: base_danger,
                 warning: base_warning,
                 vpn: base_vpn,
-            }),
-            "tokyo-night" | "tokyonight" => Some(Self {
+            })
+        } else if eq_any_ci(name, &["tokyo-night", "tokyonight"]) {
+            Some(Self {
                 accent: (122, 162, 247, 255), // #7AA2F7
                 background: (26, 27, 38, 195),
                 pill: (36, 40, 59, 224),
@@ -70,8 +72,9 @@ impl Colors {
                 danger: (247, 118, 142, 255),
                 warning: (224, 175, 104, 255),
                 vpn: (125, 207, 255, 255),
-            }),
-            "catppuccin" | "mocha" => Some(Self {
+            })
+        } else if eq_any_ci(name, &["catppuccin", "mocha"]) {
+            Some(Self {
                 accent: (203, 166, 247, 255), // #CBA6F7
                 background: (30, 30, 46, 195),
                 pill: (49, 50, 68, 222),
@@ -80,8 +83,9 @@ impl Colors {
                 danger: (243, 139, 168, 255),
                 warning: (249, 226, 175, 255),
                 vpn: (137, 220, 235, 255),
-            }),
-            "rose-pine" | "rosepine" => Some(Self {
+            })
+        } else if eq_any_ci(name, &["rose-pine", "rosepine"]) {
+            Some(Self {
                 accent: (235, 188, 186, 255), // #EBBCBA
                 background: (25, 23, 36, 195),
                 pill: (38, 35, 58, 222),
@@ -90,8 +94,9 @@ impl Colors {
                 danger: (235, 111, 146, 255),
                 warning: (246, 193, 119, 255),
                 vpn: (156, 207, 216, 255),
-            }),
-            "nord" => Some(Self {
+            })
+        } else if name.eq_ignore_ascii_case("nord") {
+            Some(Self {
                 accent: (136, 192, 208, 255), // #88C0D0
                 background: (46, 52, 64, 195),
                 pill: (59, 66, 82, 222),
@@ -100,8 +105,9 @@ impl Colors {
                 danger: (191, 97, 106, 255),
                 warning: (235, 203, 139, 255),
                 vpn: (143, 188, 187, 255),
-            }),
-            "emerald" | "green" => Some(Self {
+            })
+        } else if eq_any_ci(name, &["emerald", "green"]) {
+            Some(Self {
                 accent: (52, 211, 153, 255), // #34D399
                 background: (15, 23, 21, 185),
                 pill: (26, 38, 34, 222),
@@ -110,8 +116,9 @@ impl Colors {
                 danger: base_danger,
                 warning: base_warning,
                 vpn: base_vpn,
-            }),
-            "crimson" | "red" => Some(Self {
+            })
+        } else if eq_any_ci(name, &["crimson", "red"]) {
+            Some(Self {
                 accent: (244, 63, 94, 255), // #F43F5E
                 background: (24, 18, 20, 185),
                 pill: (40, 30, 34, 222),
@@ -120,8 +127,9 @@ impl Colors {
                 danger: (251, 113, 133, 255),
                 warning: base_warning,
                 vpn: base_vpn,
-            }),
-            _ => None,
+            })
+        } else {
+            None
         }
     }
 
@@ -221,12 +229,17 @@ pub enum ExpandMode {
 
 impl ExpandMode {
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "hover" => Some(Self::Hover),
-            "click" | "toggle" => Some(Self::Click),
-            "always" | "expanded" => Some(Self::Always),
-            "never" | "compact" | "off" => Some(Self::Never),
-            _ => None,
+        let raw = raw.trim();
+        if raw.eq_ignore_ascii_case("hover") {
+            Some(Self::Hover)
+        } else if eq_any_ci(raw, &["click", "toggle"]) {
+            Some(Self::Click)
+        } else if eq_any_ci(raw, &["always", "expanded"]) {
+            Some(Self::Always)
+        } else if eq_any_ci(raw, &["never", "compact", "off"]) {
+            Some(Self::Never)
+        } else {
+            None
         }
     }
 }
@@ -358,8 +371,8 @@ pub fn config_path() -> Option<PathBuf> {
 /// Parses a configuration file string. Unknown keys or invalid values are ignored safely.
 pub fn parse_config(raw: &str) -> Config {
     let mut cfg = Config::default();
-    let mut section = String::new();
-    let mut pending_color_overrides: Vec<(String, String)> = Vec::new();
+    let mut section = "";
+    let mut pending_color_overrides: Vec<(&str, &str)> = Vec::new();
 
     for raw_line in raw.lines() {
         let line = strip_comment(raw_line).trim();
@@ -367,125 +380,127 @@ pub fn parse_config(raw: &str) -> Config {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            section = line[1..line.len() - 1].trim();
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
-        let key = k.trim().to_ascii_lowercase();
+        let key = k.trim();
         let val = unquote(v.trim());
 
-        match section.as_str() {
-            "" | "colors" => {
-                if key == "theme" {
-                    if let Some(preset) = Colors::preset(val) {
-                        cfg.colors = preset;
-                    }
-                } else {
-                    pending_color_overrides.push((key, val.to_string()));
+        if section.is_empty() || section.eq_ignore_ascii_case("colors") {
+            if key.eq_ignore_ascii_case("theme") {
+                if let Some(preset) = Colors::preset(val) {
+                    cfg.colors = preset;
+                }
+            } else {
+                pending_color_overrides.push((key, val));
+            }
+        } else if section.eq_ignore_ascii_case("bar") {
+            if key.eq_ignore_ascii_case("margin_top") {
+                if let Ok(v) = val.parse::<i32>() {
+                    cfg.bar.margin_top = v.clamp(0, 48);
+                }
+            } else if eq_any_ci(key, &["margin_sides", "margin_x"]) {
+                if let Ok(v) = val.parse::<i32>() {
+                    cfg.bar.margin_sides = v.clamp(0, 64);
+                }
+            } else if eq_any_ci(key, &["radius", "corner_radius"]) {
+                if let Ok(v) = val.parse::<i32>() {
+                    cfg.bar.radius = v.clamp(0, 17) as u8;
                 }
             }
-            "bar" => match key.as_str() {
-                "margin_top" => {
-                    if let Ok(v) = val.parse::<i32>() {
-                        cfg.bar.margin_top = v.clamp(0, 48);
-                    }
+        } else if section.eq_ignore_ascii_case("modules") {
+            if let Some(flag) = parse_bool(val) {
+                if key.eq_ignore_ascii_case("cat") {
+                    cfg.modules.cat = flag;
+                } else if eq_any_ci(key, &["metrics", "cpu_ram"]) {
+                    cfg.modules.metrics = flag;
+                } else if eq_any_ci(key, &["workspaces", "ws"]) {
+                    cfg.modules.workspaces = flag;
+                } else if eq_any_ci(key, &["island", "music"]) {
+                    cfg.modules.island = flag;
+                } else if eq_any_ci(key, &["network", "net"]) {
+                    cfg.modules.network = flag;
+                } else if eq_any_ci(key, &["battery", "bat"]) {
+                    cfg.modules.battery = flag;
+                } else if eq_any_ci(key, &["clock", "time"]) {
+                    cfg.modules.clock = flag;
                 }
-                "margin_sides" | "margin_x" => {
-                    if let Ok(v) = val.parse::<i32>() {
-                        cfg.bar.margin_sides = v.clamp(0, 64);
-                    }
+            }
+        } else if eq_any_ci(section, &["island", "music"]) {
+            if eq_any_ci(key, &["expand", "expand_mode"]) {
+                if let Some(mode) = ExpandMode::parse(val) {
+                    cfg.island.expand = mode;
                 }
-                "radius" | "corner_radius" => {
-                    if let Ok(v) = val.parse::<i32>() {
-                        cfg.bar.radius = v.clamp(0, 17) as u8;
-                    }
-                }
-                _ => {}
-            },
-            "modules" => {
+            } else if eq_any_ci(key, &["album_art", "cover", "art"]) {
                 if let Some(flag) = parse_bool(val) {
-                    match key.as_str() {
-                        "cat" => cfg.modules.cat = flag,
-                        "metrics" | "cpu_ram" => cfg.modules.metrics = flag,
-                        "workspaces" | "ws" => cfg.modules.workspaces = flag,
-                        "island" | "music" => cfg.modules.island = flag,
-                        "network" | "net" => cfg.modules.network = flag,
-                        "battery" | "bat" => cfg.modules.battery = flag,
-                        "clock" | "time" => cfg.modules.clock = flag,
-                        _ => {}
+                    cfg.island.album_art = flag;
+                }
+            } else if eq_any_ci(key, &["show_progress", "progress"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.island.show_progress = flag;
+                }
+            } else if eq_any_ci(key, &["show_time", "timestamp"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.island.show_time = flag;
+                }
+            }
+        } else if eq_any_ci(section, &["animations", "animation"]) {
+            if eq_any_ci(key, &["enabled", "enable"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.animations.enabled = flag;
+                }
+            } else if eq_any_ci(key, &["speed", "scale"]) {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() {
+                        cfg.animations.speed = v.clamp(0.25, 3.0);
                     }
                 }
             }
-            "island" | "music" => match key.as_str() {
-                "expand" | "expand_mode" => {
-                    if let Some(mode) = ExpandMode::parse(val) {
-                        cfg.island.expand = mode;
-                    }
-                }
-                "album_art" | "cover" | "art" => {
-                    if let Some(flag) = parse_bool(val) {
-                        cfg.island.album_art = flag;
-                    }
-                }
-                "show_progress" | "progress" => {
-                    if let Some(flag) = parse_bool(val) {
-                        cfg.island.show_progress = flag;
-                    }
-                }
-                "show_time" | "timestamp" => {
-                    if let Some(flag) = parse_bool(val) {
-                        cfg.island.show_time = flag;
-                    }
-                }
-                _ => {}
-            },
-            "animations" | "animation" => match key.as_str() {
-                "enabled" | "enable" => {
-                    if let Some(flag) = parse_bool(val) {
-                        cfg.animations.enabled = flag;
-                    }
-                }
-                "speed" | "scale" => {
-                    if let Ok(v) = val.parse::<f32>() {
-                        if v.is_finite() {
-                            cfg.animations.speed = v.clamp(0.25, 3.0);
-                        }
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
         }
     }
 
     // Apply explicit color overrides after `theme` so key ordering never matters.
     for (key, val) in pending_color_overrides {
-        let Some(rgba) = parse_hex_color(&val) else {
+        let Some(rgba) = parse_hex_color(val) else {
             continue;
         };
-        match key.as_str() {
-            "accent" | "primary" | "color" => cfg.colors.accent = rgba,
-            "background" | "bg" => cfg.colors.background = rgba,
-            "pill" | "pill_bg" | "surface" => cfg.colors.pill = rgba,
-            "text" | "fg" | "foreground" => cfg.colors.text = rgba,
-            "muted" | "subtext" => cfg.colors.muted = rgba,
-            "danger" | "error" | "alert" => cfg.colors.danger = rgba,
-            "warning" | "warn" => cfg.colors.warning = rgba,
-            "vpn" => cfg.colors.vpn = rgba,
-            _ => {}
+        if eq_any_ci(key, &["accent", "primary", "color"]) {
+            cfg.colors.accent = rgba;
+        } else if eq_any_ci(key, &["background", "bg"]) {
+            cfg.colors.background = rgba;
+        } else if eq_any_ci(key, &["pill", "pill_bg", "surface"]) {
+            cfg.colors.pill = rgba;
+        } else if eq_any_ci(key, &["text", "fg", "foreground"]) {
+            cfg.colors.text = rgba;
+        } else if eq_any_ci(key, &["muted", "subtext"]) {
+            cfg.colors.muted = rgba;
+        } else if eq_any_ci(key, &["danger", "error", "alert"]) {
+            cfg.colors.danger = rgba;
+        } else if eq_any_ci(key, &["warning", "warn"]) {
+            cfg.colors.warning = rgba;
+        } else if key.eq_ignore_ascii_case("vpn") {
+            cfg.colors.vpn = rgba;
         }
     }
 
     cfg
 }
 
+fn eq_any_ci(s: &str, candidates: &[&str]) -> bool {
+    candidates.iter().any(|c| s.eq_ignore_ascii_case(c))
+}
+
 fn parse_bool(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" | "1" => Some(true),
-        "false" | "no" | "off" | "0" => Some(false),
-        _ => None,
+    let raw = raw.trim();
+    if eq_any_ci(raw, &["true", "yes", "on", "1"]) {
+        Some(true)
+    } else if eq_any_ci(raw, &["false", "no", "off", "0"]) {
+        Some(false)
+    } else {
+        None
     }
 }
 

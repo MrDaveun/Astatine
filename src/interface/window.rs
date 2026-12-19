@@ -33,14 +33,14 @@ use smithay_client_toolkit::{
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use super::battery::draw_battery_colored;
-use super::cat::draw_cat_colored;
+use super::cat::{draw_cat_animated, CatAnimator};
 use super::island::Island;
 use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
 use super::pixels::rgba_to_argb;
 use super::text::TextRenderer;
 use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
-use crate::data::clock::clock_time;
+use crate::data::clock::write_clock_time;
 use crate::data::config::{Colors, Config, ConfigWatcher, ModulesConfig, Rgba};
 use crate::data::cpu::CpuSampler;
 use crate::data::network::{network_info, NetworkKind, NetworkStatus};
@@ -66,7 +66,6 @@ const WS_PILL_PAD_X: f32 = 4.0;
 const WS_LERP_SPEED: f32 = 18.0;
 const ISLAND_MARGIN_X: f32 = 10.0;
 #[cfg(test)]
-#[cfg(test)]
 const RADIUS: f32 = 12.0;
 
 // ---- Refresh intervals ----
@@ -75,8 +74,8 @@ const WORKSPACE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const METRICS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 // ---- Cat placement: (CAT_X, CAT_BASE_Y) is where the cat's feet land ----
-const CAT_X: f32 = 28.0;
-const CAT_BASE_Y: f32 = 25.0;
+const CAT_X: f32 = 26.0;
+const CAT_BASE_Y: f32 = 26.5;
 const CAT_SCALE: f32 = 0.13;
 
 // ---- Typography ----
@@ -127,6 +126,7 @@ struct Bar {
     last_ws_poll: Instant,
     cpu: CpuSampler,
     cat_state: State,
+    cat_anim: CatAnimator,
     workspaces: Vec<Workspace>,
     ws_hits: Vec<WsHit>,
     hovered_ws: Option<i32>,
@@ -232,6 +232,28 @@ fn format_percent(buf: &mut String, value: f32) {
     buf.clear();
     let pct = value.clamp(0.0, 100.0).round() as u32;
     let _ = write!(buf, "{pct}%");
+}
+
+/// Formats an `i32` into a stack buffer without allocating.
+fn fmt_i32(n: i32, buf: &mut [u8; 12]) -> &str {
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    let mut i = buf.len();
+    if v == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while v > 0 {
+            i -= 1;
+            buf[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+    }
+    if neg {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
 /// Formats a battery percentage string into `buf` without allocating.
@@ -381,12 +403,11 @@ fn paint_side_pills(
 
         let ws_base = text.centered_baseline(h, WS_FONT_SIZE);
         let active_text_color = colors.contrast_on_accent();
-        let mut id_buf = String::with_capacity(4);
+        let mut id_buf = [0u8; 12];
         for (i, ws) in workspaces_list.iter().enumerate() {
-            id_buf.clear();
-            let _ = write!(id_buf, "{}", ws.id);
+            let label = fmt_i32(ws.id, &mut id_buf);
             let ix = ws_pill_x + WS_PILL_PAD_X + i as f32 * (WS_ITEM_W + WS_ITEM_GAP);
-            let tw = text.measure(&id_buf, WS_FONT_SIZE);
+            let tw = text.measure(label, WS_FONT_SIZE);
             let tx = ix + (WS_ITEM_W - tw) * 0.5;
             let color = if ws.active {
                 active_text_color
@@ -395,7 +416,7 @@ fn paint_side_pills(
             } else {
                 colors.muted
             };
-            text.draw_baseline(pixmap, &id_buf, tx, ws_base, WS_FONT_SIZE, color);
+            text.draw_baseline(pixmap, label, tx, ws_base, WS_FONT_SIZE, color);
         }
 
         left_end = ws_pill_x + ws_pill_w;
@@ -597,7 +618,10 @@ impl Bar {
     }
 
     fn current_frame_interval(&self) -> Duration {
-        if self.island.is_animating() || self.ws_is_animating() {
+        if self.island.is_animating()
+            || self.ws_is_animating()
+            || (self.config.modules.cat && self.cat_anim.is_transitioning())
+        {
             ANIM_FRAME_INTERVAL
         } else {
             frame_interval(&self.cat_state)
@@ -624,6 +648,9 @@ impl Bar {
         self.colors = cfg.colors;
         self.island.set_colors(cfg.colors);
         self.island.set_config(cfg.island, cfg.animations);
+        if !cfg.animations.enabled || !cfg.modules.cat {
+            self.cat_anim.snap();
+        }
         if geom_changed {
             self.layer
                 .set_margin(cfg.bar.margin_top, cfg.bar.margin_sides, 0, cfg.bar.margin_sides);
@@ -636,6 +663,7 @@ impl Bar {
 
     fn advance_animations(&mut self, dt_secs: f32) {
         self.island.advance(dt_secs);
+        self.cat_anim.advance(dt_secs, self.config.animations);
         if let (Some(curr), Some(target)) = (self.ws_indicator_x, self.ws_indicator_target) {
             if !self.config.animations.enabled {
                 self.ws_indicator_x = Some(target);
@@ -657,6 +685,8 @@ impl Bar {
     fn sample_metrics(&mut self) {
         let usage = self.cpu.sample();
         self.cat_state = state_cat(usage);
+        self.cat_anim
+            .set_target(self.cat_state, self.config.animations.enabled && self.config.modules.cat);
         format_percent(&mut self.cpu_text, usage);
         format_percent(&mut self.ram_text, ram_percent());
         self.battery = battery_info();
@@ -665,7 +695,7 @@ impl Bar {
         if let Some(cfg) = self.config_watcher.reload_if_changed() {
             self.apply_config(cfg);
         }
-        self.clock_text = clock_time();
+        write_clock_time(&mut self.clock_text);
         if self.config.modules.island {
             self.island.refresh();
         }
@@ -715,9 +745,9 @@ impl Bar {
         };
         paint_background_with_radius(pixmap, self.colors.background, self.config.bar.radius as f32);
         if self.config.modules.cat {
-            draw_cat_colored(
+            draw_cat_animated(
                 pixmap,
-                &self.cat_state,
+                &self.cat_anim,
                 elapsed,
                 CAT_X,
                 CAT_BASE_Y,
@@ -886,17 +916,19 @@ pub fn run() -> Result<(), String> {
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
 
-    let pool = SlotPool::new(1920 * (HEIGHT as usize + 64) * 4, &shm)
+    let pool = SlotPool::new(1920 * HEIGHT as usize * 4, &shm)
         .map_err(|err| format!("failed to create shared memory pool: {err}"))?;
 
     let now = Instant::now();
     let mut cpu_text = String::with_capacity(8);
     let mut ram_text = String::with_capacity(8);
     let mut battery_text = String::with_capacity(8);
+    let mut clock_text = String::with_capacity(5);
     format_percent(&mut cpu_text, 0.0);
     format_percent(&mut ram_text, ram_percent());
     let battery = battery_info();
     format_battery_text(&mut battery_text, battery.as_ref());
+    write_clock_time(&mut clock_text);
 
     let mut bar = Bar {
         registry_state: RegistryState::new(&globals),
@@ -920,6 +952,7 @@ pub fn run() -> Result<(), String> {
         last_ws_poll: now,
         cpu: CpuSampler::new(),
         cat_state: State::Sleeping,
+        cat_anim: CatAnimator::new(State::Sleeping),
         workspaces: workspaces::workspaces(),
         ws_hits: Vec::with_capacity(10),
         hovered_ws: None,
@@ -932,7 +965,7 @@ pub fn run() -> Result<(), String> {
         config,
         colors,
         requested_height: initial_height,
-        clock_text: clock_time(),
+        clock_text,
         cpu_text,
         ram_text,
     };
@@ -1145,6 +1178,7 @@ impl ProvidesRegistryState for Bar {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cat::draw_cat_colored;
     use super::*;
 
     #[test]

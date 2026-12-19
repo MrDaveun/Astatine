@@ -6,10 +6,11 @@ use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::Pixmap;
 
 const FONT_BYTES: &[u8] = include_bytes!("../../assets/Poppins-Regular.ttf");
+const MAX_CACHE_ENTRIES: usize = 512;
 
 struct CachedGlyph {
     metrics: Metrics,
-    bitmap: Vec<u8>,
+    bitmap: Box<[u8]>,
 }
 
 /// Renders anti-aliased text onto a `tiny_skia::Pixmap` using an embedded font
@@ -17,7 +18,7 @@ struct CachedGlyph {
 pub struct TextRenderer {
     font: Font,
     cache: HashMap<(char, u32), CachedGlyph>,
-    cap_heights: HashMap<u32, f32>,
+    cap_heights: Vec<(u32, f32)>,
 }
 
 impl TextRenderer {
@@ -28,7 +29,7 @@ impl TextRenderer {
         Ok(Self {
             font,
             cache: HashMap::new(),
-            cap_heights: HashMap::new(),
+            cap_heights: Vec::with_capacity(8),
         })
     }
 
@@ -45,7 +46,7 @@ impl TextRenderer {
     /// letters and digits inside a container of height `container_height`.
     pub fn centered_baseline(&mut self, container_height: f32, size: f32) -> f32 {
         let key = size_key(size);
-        let cap_height = if let Some(&h) = self.cap_heights.get(&key) {
+        let cap_height = if let Some(&(_, h)) = self.cap_heights.iter().find(|&&(k, _)| k == key) {
             h
         } else {
             let h = self.glyph('H', size).metrics.height as f32;
@@ -57,7 +58,7 @@ impl TextRenderer {
                     .map(|m| m.ascent * 0.72)
                     .unwrap_or(size * 0.72)
             };
-            self.cap_heights.insert(key, resolved);
+            self.cap_heights.push((key, resolved));
             resolved
         };
         (container_height + cap_height) * 0.5
@@ -116,12 +117,7 @@ impl TextRenderer {
         let mut cursor_x = x;
 
         for ch in text.chars() {
-            let key = (ch, size_key(size));
-            if !self.cache.contains_key(&key) {
-                let (metrics, bitmap) = self.font.rasterize(ch, size);
-                self.cache.insert(key, CachedGlyph { metrics, bitmap });
-            }
-            let glyph = &self.cache[&key];
+            let glyph = self.glyph(ch, size);
             let m = &glyph.metrics;
 
             if m.width > 0 && m.height > 0 {
@@ -148,9 +144,15 @@ impl TextRenderer {
 
     fn glyph(&mut self, ch: char, size: f32) -> &CachedGlyph {
         let key = (ch, size_key(size));
+        if self.cache.len() >= MAX_CACHE_ENTRIES && !self.cache.contains_key(&key) {
+            self.cache.clear();
+        }
         self.cache.entry(key).or_insert_with(|| {
             let (metrics, bitmap) = self.font.rasterize(ch, size);
-            CachedGlyph { metrics, bitmap }
+            CachedGlyph {
+                metrics,
+                bitmap: bitmap.into_boxed_slice(),
+            }
         })
     }
 }

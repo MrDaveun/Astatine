@@ -12,7 +12,7 @@ use tiny_skia::{
 
 use super::text::TextRenderer;
 use super::window::rounded_rect;
-use crate::data::album_art::{self, AlbumArt, ArtLoader};
+use crate::data::album_art::{AlbumArt, ArtLoader};
 use crate::data::config::{AnimationsConfig, Colors, ExpandMode, IslandConfig};
 use crate::data::music::{self, Track};
 
@@ -107,6 +107,7 @@ pub struct Island {
     label_buf: String,
     prev_label_buf: String,
     time_buf: String,
+    fit_buf: String,
     pill_rect: Option<HitRect>,
     last_radius: f32,
     prev_rect: Option<HitRect>,
@@ -129,6 +130,9 @@ pub struct Island {
     art_loader: ArtLoader,
     art: Option<AlbumArt>,
     prev_art: Option<AlbumArt>,
+    art_canvas: Option<Pixmap>,
+    art_mask: Option<Mask>,
+    art_tile: Option<Pixmap>,
     art_fade: f32,
     colors: Colors,
     island_cfg: IslandConfig,
@@ -143,6 +147,7 @@ impl Island {
             label_buf: String::with_capacity(64),
             prev_label_buf: String::with_capacity(64),
             time_buf: String::with_capacity(16),
+            fit_buf: String::new(),
             pill_rect: None,
             last_radius: ISLAND_HEIGHT * 0.5,
             prev_rect: None,
@@ -164,6 +169,9 @@ impl Island {
             art_loader: ArtLoader::new(),
             art: None,
             prev_art: None,
+            art_canvas: None,
+            art_mask: None,
+            art_tile: None,
             art_fade: 1.0,
             colors: Colors::default(),
             island_cfg: IslandConfig::default(),
@@ -238,6 +246,14 @@ impl Island {
         Some((r.x, r.y, r.w, r.h, self.last_radius))
     }
 
+    fn release_art_buffers(&mut self) {
+        if self.art.is_none() && self.prev_art.is_none() {
+            self.art_canvas = None;
+            self.art_mask = None;
+            self.art_tile = None;
+        }
+    }
+
     /// Directly assigns pre-blurred album artwork with a smooth cross-fade.
     pub fn set_art(&mut self, next: Option<AlbumArt>) {
         let next = if self.island_cfg.album_art { next } else { None };
@@ -250,6 +266,7 @@ impl Island {
             self.prev_art = None;
             1.0
         };
+        self.release_art_buffers();
     }
 
     /// Polls the background artwork thread without blocking. Returns `true` if art updated.
@@ -266,12 +283,7 @@ impl Island {
     pub fn refresh(&mut self) {
         match self.mode {
             IslandMode::Music => {
-                let track = music::current_track();
-                let art_url = if track.is_some() && self.island_cfg.album_art {
-                    album_art::current_art_url()
-                } else {
-                    None
-                };
+                let (track, art_url) = music::current_track_and_art(self.island_cfg.album_art);
                 self.set_track(track);
                 if self.art_loader.request(art_url) {
                     self.set_art(None);
@@ -350,6 +362,7 @@ impl Island {
         self.prev_label_buf.clear();
         self.art_fade = 1.0;
         self.prev_art = None;
+        self.release_art_buffers();
         self.current_width = None;
         self.expand_t = if self.target_expanded() { 1.0 } else { 0.0 };
         self.expand_vel = 0.0;
@@ -389,6 +402,7 @@ impl Island {
             self.art_fade = (self.art_fade + dt / ART_FADE_DURATION).min(1.0);
             if self.art_fade >= 1.0 {
                 self.prev_art = None;
+                self.release_art_buffers();
             }
         }
 
@@ -613,8 +627,6 @@ impl Island {
             return;
         };
 
-        let track_title = t_ref.title.clone();
-        let track_artist = t_ref.artist.clone();
         let track_playing = t_ref.playing;
         let track_length = t_ref.length;
 
@@ -712,6 +724,9 @@ impl Island {
                 art_ease,
                 appear_alpha,
                 border,
+                &mut self.art_canvas,
+                &mut self.art_mask,
+                &mut self.art_tile,
             );
         } else {
             let bg = if exp > 0.01 {
@@ -750,8 +765,6 @@ impl Island {
             self.draw_expanded_contents(
                 pixmap,
                 text,
-                &track_title,
-                &track_artist,
                 track_playing,
                 track_length,
                 pill_x,
@@ -856,10 +869,16 @@ impl Island {
                         clip_r,
                     );
                 } else {
-                    let fitted = fit_text(text, &self.prev_label_buf, LABEL_FONT_SIZE, max_label_w);
+                    fit_text_into(
+                        text,
+                        &self.prev_label_buf,
+                        LABEL_FONT_SIZE,
+                        max_label_w,
+                        &mut self.fit_buf,
+                    );
                     text.draw_baseline_clipped(
                         pixmap,
-                        &fitted,
+                        &self.fit_buf,
                         text_left,
                         out_y,
                         LABEL_FONT_SIZE,
@@ -894,10 +913,16 @@ impl Island {
                     clip_r,
                 );
             } else {
-                let fitted = fit_text(text, &self.label_buf, LABEL_FONT_SIZE, max_label_w);
+                fit_text_into(
+                    text,
+                    &self.label_buf,
+                    LABEL_FONT_SIZE,
+                    max_label_w,
+                    &mut self.fit_buf,
+                );
                 text.draw_baseline_clipped(
                     pixmap,
-                    &fitted,
+                    &self.fit_buf,
                     text_left,
                     in_y,
                     LABEL_FONT_SIZE,
@@ -966,8 +991,6 @@ impl Island {
         &mut self,
         pixmap: &mut Pixmap,
         text: &mut TextRenderer,
-        track_title: &str,
-        track_artist: &str,
         track_playing: bool,
         track_length: u64,
         x: f32,
@@ -1005,42 +1028,59 @@ impl Island {
         let clip_l = left_x.floor() as i32;
         let clip_r = (left_x + max_text_w).ceil() as i32;
 
-        // Row 1: Track title (crisp primary text over pure black left gradient).
-        let title_base_y = y + EXPANDED_PAD_Y + 12.5 + slide_title + track_slide;
-        let title_str = if text.measure(track_title, EXPANDED_TITLE_SIZE) <= max_text_w {
-            track_title.to_string()
-        } else {
-            fit_text(text, track_title, EXPANDED_TITLE_SIZE, max_text_w)
-        };
-        text.draw_baseline_clipped(
-            pixmap,
-            &title_str,
-            left_x,
-            title_base_y,
-            EXPANDED_TITLE_SIZE,
-            scale_alpha(self.colors.text, title_alpha * track_fade),
-            clip_l,
-            clip_r,
-        );
-
-        // Row 2: Artist subtitle.
-        if !track_artist.is_empty() {
-            let artist_base_y = y + EXPANDED_PAD_Y + 27.5 + slide_artist + track_slide;
-            let artist_str = if text.measure(track_artist, EXPANDED_ARTIST_SIZE) <= max_text_w {
-                track_artist.to_string()
+        if let Some(track) = self.track.as_ref() {
+            // Row 1: Track title (crisp primary text over pure black left gradient).
+            let title_base_y = y + EXPANDED_PAD_Y + 12.5 + slide_title + track_slide;
+            let draw_title = if text.measure(&track.title, EXPANDED_TITLE_SIZE) <= max_text_w {
+                track.title.as_str()
             } else {
-                fit_text(text, track_artist, EXPANDED_ARTIST_SIZE, max_text_w)
+                fit_text_into(
+                    text,
+                    &track.title,
+                    EXPANDED_TITLE_SIZE,
+                    max_text_w,
+                    &mut self.fit_buf,
+                );
+                self.fit_buf.as_str()
             };
             text.draw_baseline_clipped(
                 pixmap,
-                &artist_str,
+                draw_title,
                 left_x,
-                artist_base_y,
-                EXPANDED_ARTIST_SIZE,
-                scale_alpha(self.colors.muted, artist_alpha * track_fade),
+                title_base_y,
+                EXPANDED_TITLE_SIZE,
+                scale_alpha(self.colors.text, title_alpha * track_fade),
                 clip_l,
                 clip_r,
             );
+
+            // Row 2: Artist subtitle.
+            if !track.artist.is_empty() {
+                let artist_base_y = y + EXPANDED_PAD_Y + 27.5 + slide_artist + track_slide;
+                let draw_artist = if text.measure(&track.artist, EXPANDED_ARTIST_SIZE) <= max_text_w
+                {
+                    track.artist.as_str()
+                } else {
+                    fit_text_into(
+                        text,
+                        &track.artist,
+                        EXPANDED_ARTIST_SIZE,
+                        max_text_w,
+                        &mut self.fit_buf,
+                    );
+                    self.fit_buf.as_str()
+                };
+                text.draw_baseline_clipped(
+                    pixmap,
+                    draw_artist,
+                    left_x,
+                    artist_base_y,
+                    EXPANDED_ARTIST_SIZE,
+                    scale_alpha(self.colors.muted, artist_alpha * track_fade),
+                    clip_l,
+                    clip_r,
+                );
+            }
         }
 
         // Row 3: Media transport controls (⏮  [⏯]  ⏭) + timestamp over pure black gradient.
@@ -1217,26 +1257,39 @@ fn centered_clamped(bar_w: f32, pill_w: f32, min_x: f32, max_x: f32) -> f32 {
     ideal.clamp(min_x, (max_x - pill_w).max(min_x))
 }
 
-fn fit_text(text: &mut TextRenderer, raw: &str, size: f32, max_w: f32) -> String {
+fn fit_text_into(text: &mut TextRenderer, raw: &str, size: f32, max_w: f32, out: &mut String) {
     let total = raw.chars().count();
     let mut lo = 1usize;
     let mut hi = total;
-    let mut best = String::new();
+    let mut best_byte_idx: Option<usize> = None;
 
     while lo <= hi {
         let mid = (lo + hi) / 2;
-        let candidate = music::truncate(raw, mid);
-        if text.measure(&candidate, size) <= max_w {
-            best = candidate;
-            lo = mid + 1;
+        out.clear();
+        let keep = mid.saturating_sub(1);
+        if let Some((idx, _)) = raw.char_indices().nth(keep) {
+            out.push_str(&raw[..idx]);
+            out.push('…');
+            if text.measure(out, size) <= max_w {
+                best_byte_idx = Some(idx);
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
         } else {
-            if mid == 0 {
-                break;
+            out.push_str(raw);
+            if text.measure(out, size) <= max_w {
+                return;
             }
             hi = mid - 1;
         }
     }
-    best
+
+    out.clear();
+    if let Some(idx) = best_byte_idx {
+        out.push_str(&raw[..idx]);
+        out.push('…');
+    }
 }
 
 fn make_paint(color: (u8, u8, u8, u8)) -> Paint<'static> {
@@ -1268,26 +1321,57 @@ fn draw_art_pill(
     art_ease: f32,
     appear_alpha: f32,
     border: (u8, u8, u8, u8),
+    art_canvas: &mut Option<Pixmap>,
+    art_mask: &mut Option<Mask>,
+    art_tile: &mut Option<Pixmap>,
 ) {
     let Some(path) = rounded_rect(x, y, w, h, r) else {
         return;
     };
-    let Some(mut mask) = Mask::new(pixmap.width(), pixmap.height()) else {
+
+    let ox = x.floor();
+    let oy = y.floor();
+    let cw = (x + w - ox).ceil().max(1.0) as u32;
+    let ch = (y + h - oy).ceil().max(1.0) as u32;
+    let lx = x - ox;
+    let ly = y - oy;
+
+    let Some(local_path) = rounded_rect(lx, ly, w, h, r) else {
+        return;
+    };
+
+    if art_canvas
+        .as_ref()
+        .is_none_or(|p| p.width() != cw || p.height() != ch)
+    {
+        *art_canvas = Pixmap::new(cw, ch);
+    }
+    if art_mask
+        .as_ref()
+        .is_none_or(|m| m.width() != cw || m.height() != ch)
+    {
+        *art_mask = Mask::new(cw, ch);
+    }
+    let (Some(canvas), Some(mask)) = (art_canvas.as_mut(), art_mask.as_mut()) else {
         fill_and_stroke_pill(pixmap, x, y, w, h, r, (8, 8, 10, 245), border);
         return;
     };
-    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+
+    canvas.data_mut().fill(0);
+    mask.data_mut().fill(0);
+    mask.fill_path(&local_path, FillRule::Winding, true, Transform::identity());
+    let mask: &Mask = mask;
 
     // Solid deep black base so control buttons and text always rest on pure black.
-    pixmap.fill_path(
-        &path,
+    canvas.fill_path(
+        &local_path,
         &make_paint((6, 6, 8, 250)),
         FillRule::Winding,
         Transform::identity(),
         None,
     );
 
-    let blit_art = |target: &mut Pixmap, art: &AlbumArt, opacity: f32, settle_zoom: f32| {
+    let mut blit_art = |target: &mut Pixmap, art: &AlbumArt, opacity: f32, settle_zoom: f32| {
         if opacity <= 0.01 || art.width == 0 || art.height == 0 {
             return;
         }
@@ -1315,10 +1399,10 @@ fn draw_art_pill(
                 0.0,
                 0.0,
                 ambient_scale,
-                x + w - ambient_draw_w,
-                y + (h - ambient_draw_h) * 0.5,
+                lx + w - ambient_draw_w,
+                ly + (h - ambient_draw_h) * 0.5,
             ),
-            Some(&mask),
+            Some(mask),
         );
 
         // 2) Proportional blurred cover anchored on the right with a feathered left edge
@@ -1329,7 +1413,14 @@ fn draw_art_pill(
         let draw_h = art.height as f32 * scale;
         let tile_w = draw_w.ceil().max(1.0) as u32;
         let tile_h = h.ceil().max(1.0) as u32;
-        if let Some(mut tile) = Pixmap::new(tile_w, tile_h) {
+        if art_tile
+            .as_ref()
+            .is_none_or(|p| p.width() != tile_w || p.height() != tile_h)
+        {
+            *art_tile = Pixmap::new(tile_w, tile_h);
+        }
+        if let Some(tile) = art_tile.as_mut() {
+            tile.data_mut().fill(0);
             tile.draw_pixmap(
                 0,
                 0,
@@ -1375,20 +1466,20 @@ fn draw_art_pill(
                 0,
                 tile.as_ref(),
                 &paint,
-                Transform::from_translate(x + w - draw_w - right_inset, y),
-                Some(&mask),
+                Transform::from_translate(lx + w - draw_w - right_inset, ly),
+                Some(mask),
             );
         }
     };
 
     if let Some(prev) = prev_art {
         if art_ease < 1.0 {
-            blit_art(pixmap, prev, (1.0 - art_ease) * appear_alpha, 1.0);
+            blit_art(canvas, prev, (1.0 - art_ease) * appear_alpha, 1.0);
         }
     }
     if let Some(curr) = curr_art {
         let zoom = 1.0 + (1.0 - art_ease) * 0.05;
-        blit_art(pixmap, curr, art_ease * appear_alpha, zoom);
+        blit_art(canvas, curr, art_ease * appear_alpha, zoom);
     }
 
     // Horizontal gradient: pure black behind buttons -> smooth fade across middle -> clear blurred cover on right.
@@ -1396,10 +1487,10 @@ fn draw_art_pill(
     let mid_stop = (btn_stop + lerp(0.24, 0.16, expand_t)).min(0.76);
     let right_veil = lerp(28.0, 18.0, expand_t).round() as u8;
     if let (Some(rect), Some(shader)) = (
-        Rect::from_xywh(x, y, w, h),
+        Rect::from_xywh(lx, ly, w, h),
         LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x + w, y),
+            Point::from_xy(lx, ly),
+            Point::from_xy(lx + w, ly),
             vec![
                 GradientStop::new(0.0, Color::from_rgba8(6, 6, 8, 255)),
                 GradientStop::new(btn_stop, Color::from_rgba8(6, 6, 8, 254)),
@@ -1416,17 +1507,17 @@ fn draw_art_pill(
             anti_alias: true,
             ..Paint::default()
         };
-        pixmap.fill_rect(rect, &grad_paint, Transform::identity(), Some(&mask));
+        canvas.fill_rect(rect, &grad_paint, Transform::identity(), Some(mask));
     }
 
     // Subtle bottom vignette when expanded so the full-width progress bar stays crisp over bright art.
     if expand_t > 0.05 {
         let vig_alpha = (expand_t * 115.0).round().clamp(0.0, 255.0) as u8;
         if let (Some(rect), Some(vshader)) = (
-            Rect::from_xywh(x, y + h * 0.55, w, h * 0.45),
+            Rect::from_xywh(lx, ly + h * 0.55, w, h * 0.45),
             LinearGradient::new(
-                Point::from_xy(x, y + h * 0.55),
-                Point::from_xy(x, y + h),
+                Point::from_xy(lx, ly + h * 0.55),
+                Point::from_xy(lx, ly + h),
                 vec![
                     GradientStop::new(0.0, Color::from_rgba8(6, 6, 8, 0)),
                     GradientStop::new(1.0, Color::from_rgba8(6, 6, 8, vig_alpha)),
@@ -1435,7 +1526,7 @@ fn draw_art_pill(
                 Transform::identity(),
             ),
         ) {
-            pixmap.fill_rect(
+            canvas.fill_rect(
                 rect,
                 &Paint {
                     shader: vshader,
@@ -1443,10 +1534,19 @@ fn draw_art_pill(
                     ..Paint::default()
                 },
                 Transform::identity(),
-                Some(&mask),
+                Some(mask),
             );
         }
     }
+
+    pixmap.draw_pixmap(
+        ox as i32,
+        oy as i32,
+        canvas.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
 
     // Outer tinted border + subtle top inner highlight when expanded.
     let stroke = Stroke {

@@ -1,13 +1,31 @@
+use std::fs::File;
+use std::io::Read;
+
 pub fn cpu_use() -> (u64, u64) {
+    let mut buf = [0u8; 256];
+    let n = File::open("/proc/stat")
+        .and_then(|mut f| f.read(&mut buf))
+        .unwrap_or(0);
+    if let Some(end) = buf[..n].iter().position(|&b| b == b'\n') {
+        if let Ok(line) = std::str::from_utf8(&buf[..end]) {
+            return parse_cpu_line(line);
+        }
+    }
     let data = std::fs::read_to_string("/proc/stat").unwrap();
     let line = data.lines().next().unwrap();
-    let numbers: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .map(|n| n.parse().unwrap())
-        .collect();
-    let idle: u64 = numbers[3] + numbers[4];
-    let total: u64 = numbers[..8].iter().sum();
+    parse_cpu_line(line)
+}
+
+fn parse_cpu_line(line: &str) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut idle = 0u64;
+    for (i, tok) in line.split_whitespace().skip(1).take(8).enumerate() {
+        let val: u64 = tok.parse().unwrap_or(0);
+        total += val;
+        if i == 3 || i == 4 {
+            idle += val;
+        }
+    }
     (total, idle)
 }
 

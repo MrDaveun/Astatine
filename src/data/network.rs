@@ -60,19 +60,41 @@ enum IfaceClass {
 
 /// Reads the current Linux network status safely (never panics).
 pub fn network_info() -> NetworkStatus {
-    let wireless_map = fs::read_to_string("/proc/net/wireless")
-        .map(|s| parse_proc_wireless(&s))
-        .unwrap_or_default();
-
-    let has_default_route = fs::read_to_string("/proc/net/route")
-        .map(|s| has_ipv4_default_route(&s))
-        .unwrap_or(false)
-        || fs::read_to_string("/proc/net/ipv6_route")
-            .map(|s| has_ipv6_default_route(&s))
-            .unwrap_or(false);
-
-    let rfkill_blocked = is_wlan_rfkill_blocked(Path::new("/sys/class/rfkill"));
     let ifaces = read_sys_interfaces(Path::new("/sys/class/net"));
+
+    let eth_up = ifaces.iter().any(|i| i.class == IfaceClass::Ethernet && i.up);
+    let wifi_up = ifaces.iter().any(|i| i.class == IfaceClass::Wifi && i.up);
+    let any_up = eth_up
+        || wifi_up
+        || ifaces.iter().any(|i| {
+            matches!(i.class, IfaceClass::Cellular | IfaceClass::Vpn) && i.up
+        });
+    let any_connecting = !any_up && ifaces.iter().any(|i| i.connecting);
+
+    let wireless_map = if !eth_up && wifi_up {
+        fs::read_to_string("/proc/net/wireless")
+            .map(|s| parse_proc_wireless(&s))
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let has_default_route = if any_up {
+        fs::read_to_string("/proc/net/route")
+            .map(|s| has_ipv4_default_route(&s))
+            .unwrap_or(false)
+            || fs::read_to_string("/proc/net/ipv6_route")
+                .map(|s| has_ipv6_default_route(&s))
+                .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let rfkill_blocked = if !any_up && !any_connecting {
+        is_wlan_rfkill_blocked(Path::new("/sys/class/rfkill"))
+    } else {
+        false
+    };
 
     resolve_status(&ifaces, &wireless_map, has_default_route, rfkill_blocked)
 }
@@ -88,31 +110,49 @@ fn read_sys_interfaces(net_root: &Path) -> Vec<IfaceSample> {
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        let path = entry.path();
-        let uevent = fs::read_to_string(path.join("uevent")).unwrap_or_default();
-        let has_wireless_dir = path.join("wireless").exists() || path.join("phy80211").exists();
-        let class = classify_interface(name, has_wireless_dir, &uevent);
+        if is_ignored_interface(name) {
+            continue;
+        }
+        let mut path = entry.path();
+        let class = if is_vpn_interface(name) {
+            IfaceClass::Vpn
+        } else {
+            path.push("wireless");
+            let mut has_wireless_dir = path.exists();
+            if !has_wireless_dir {
+                path.set_file_name("phy80211");
+                has_wireless_dir = path.exists();
+            }
+            path.set_file_name("uevent");
+            let uevent = fs::read_to_string(&path).unwrap_or_default();
+            path.pop();
+            classify_interface(name, has_wireless_dir, &uevent)
+        };
         if class == IfaceClass::Ignored {
             continue;
         }
 
-        let operstate = fs::read_to_string(path.join("operstate"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let carrier = fs::read_to_string(path.join("carrier"))
+        path.push("operstate");
+        let operstate_raw = fs::read_to_string(&path).unwrap_or_default();
+        let operstate = operstate_raw.trim();
+
+        path.set_file_name("carrier");
+        let carrier = fs::read_to_string(&path)
             .ok()
             .and_then(|s| s.trim().parse::<u8>().ok());
 
+        let is_up_state = operstate.eq_ignore_ascii_case("up");
         // VPN/tun devices often report `operstate == "unknown"` with `carrier == 1`.
         let up = match class {
-            IfaceClass::Vpn => operstate == "up" || (operstate == "unknown" && carrier == Some(1)),
-            _ => operstate == "up" && carrier != Some(0),
+            IfaceClass::Vpn => {
+                is_up_state || (operstate.eq_ignore_ascii_case("unknown") && carrier == Some(1))
+            }
+            _ => is_up_state && carrier != Some(0),
         };
         let connecting = !up
-            && (operstate == "dormant"
-                || operstate == "testing"
-                || (operstate == "up" && carrier == Some(0)));
+            && (operstate.eq_ignore_ascii_case("dormant")
+                || operstate.eq_ignore_ascii_case("testing")
+                || (is_up_state && carrier == Some(0)));
 
         out.push(IfaceSample {
             name: name.to_string(),
@@ -338,21 +378,18 @@ fn is_wlan_rfkill_blocked(rfkill_root: &Path) -> bool {
     let mut saw_wlan = false;
     let mut all_blocked = true;
     for entry in entries.flatten() {
-        let path = entry.path();
-        let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
+        let mut path = entry.path();
+        path.push("type");
+        let kind = fs::read_to_string(&path).unwrap_or_default();
         if kind.trim() != "wlan" {
             continue;
         }
         saw_wlan = true;
-        let soft = fs::read_to_string(path.join("soft"))
-            .unwrap_or_default()
-            .trim()
-            == "1";
-        let hard = fs::read_to_string(path.join("hard"))
-            .unwrap_or_default()
-            .trim()
-            == "1";
-        if !soft && !hard {
+        path.set_file_name("soft");
+        let soft = fs::read_to_string(&path).unwrap_or_default();
+        path.set_file_name("hard");
+        let hard = fs::read_to_string(&path).unwrap_or_default();
+        if soft.trim() != "1" && hard.trim() != "1" {
             all_blocked = false;
         }
     }

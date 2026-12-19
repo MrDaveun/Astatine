@@ -1,5 +1,15 @@
+use std::fmt::Write as _;
+
+pub fn write_clock_time(buf: &mut String) {
+    buf.clear();
+    let _ = write!(buf, "{}", chrono::Local::now().format("%H:%M"));
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn clock_time() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
+    let mut buf = String::with_capacity(5);
+    write_clock_time(&mut buf);
+    buf
 }
 
 #[cfg(test)]

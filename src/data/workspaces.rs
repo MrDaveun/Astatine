@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const IO_TIMEOUT: Duration = Duration::from_millis(120);
@@ -22,21 +22,24 @@ pub fn workspaces() -> Vec<Workspace> {
     let Some(sock) = socket_path() else {
         return Vec::new();
     };
-    let active_id = send_command(&sock, "activeworkspace")
-        .as_deref()
-        .and_then(parse_active_workspace);
-    let raw = match send_command(&sock, "workspaces") {
-        Some(text) => text,
-        None => return Vec::new(),
+    let mut buf = String::with_capacity(256);
+    let active_id = if send_command(&sock, "activeworkspace", &mut buf) {
+        parse_active_workspace(&buf)
+    } else {
+        None
     };
-    parse_workspaces(&raw, active_id)
+    if !send_command(&sock, "workspaces", &mut buf) {
+        return Vec::new();
+    }
+    parse_workspaces(&buf, active_id)
 }
 
 /// Asks Hyprland to switch focus to workspace `id`.
 pub fn switch_to(id: i32) {
     if let Some(sock) = socket_path() {
         let cmd = format!("dispatch workspace {id}");
-        let _ = send_command(&sock, &cmd);
+        let mut out = String::new();
+        let _ = send_command(&sock, &cmd, &mut out);
     }
 }
 
@@ -58,15 +61,18 @@ fn socket_path() -> Option<PathBuf> {
     legacy.exists().then_some(legacy)
 }
 
-fn send_command(path: &PathBuf, cmd: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(path).ok()?;
+fn send_command(path: &Path, cmd: &str, out: &mut String) -> bool {
+    let Ok(mut stream) = UnixStream::connect(path) else {
+        return false;
+    };
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    stream.write_all(cmd.as_bytes()).ok()?;
+    if stream.write_all(cmd.as_bytes()).is_err() {
+        return false;
+    }
 
-    let mut out = String::new();
-    stream.read_to_string(&mut out).ok()?;
-    Some(out)
+    out.clear();
+    stream.read_to_string(out).is_ok()
 }
 
 fn parse_workspace_header_id(line: &str) -> Option<i32> {
@@ -80,7 +86,7 @@ fn parse_active_workspace(raw: &str) -> Option<i32> {
 }
 
 fn parse_workspaces(raw: &str, active_id: Option<i32>) -> Vec<Workspace> {
-    let mut list: Vec<Workspace> = Vec::new();
+    let mut list: Vec<Workspace> = Vec::with_capacity(6);
     let mut current: Option<Workspace> = None;
 
     for line in raw.lines() {

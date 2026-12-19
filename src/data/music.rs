@@ -6,18 +6,42 @@ pub struct Track {
     pub length: u64,
 }
 
-pub fn current_track() -> Option<Track> {
-    let player = active_player()?;
-    let metadata = player.get_metadata().ok()?;
-    let status = player.get_playback_status().ok()?;
+/// Fetches the active MPRIS track and optionally its `mpris:artUrl` using a
+/// single D-Bus connection and metadata query.
+pub fn current_track_and_art(want_art: bool) -> (Option<Track>, Option<String>) {
+    let Some(player) = active_player() else {
+        return (None, None);
+    };
+    let Ok(metadata) = player.get_metadata() else {
+        return (None, None);
+    };
+    let Ok(status) = player.get_playback_status() else {
+        return (None, None);
+    };
 
-    Some(Track {
+    let art_url = if want_art {
+        metadata
+            .art_url()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    let track = Track {
         title: metadata.title().unwrap_or("No Title").to_string(),
         artist: metadata.artists().map(|a| a.join(", ")).unwrap_or_default(),
         playing: matches!(status, mpris::PlaybackStatus::Playing),
         position: player.get_position().map(|d| d.as_secs()).unwrap_or(0),
         length: metadata.length().map(|d| d.as_secs()).unwrap_or(0),
-    })
+    };
+    (Some(track), art_url)
+}
+
+#[allow(dead_code)]
+pub fn current_track() -> Option<Track> {
+    current_track_and_art(false).0
 }
 
 fn active_player() -> Option<mpris::Player> {
@@ -50,13 +74,19 @@ pub fn fmt_time(seconds: u64) -> String {
     format!("{}:{:02}", minutes, rest)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_string()
-    } else {
-        let chunk = text.chars().take(max.saturating_sub(1)).collect::<String>();
-        format!("{}…", chunk)
+    let mut iter = text.char_indices();
+    let keep = max.saturating_sub(1);
+    if let Some((idx, _)) = iter.nth(keep) {
+        if iter.next().is_some() || max == 0 {
+            let mut out = String::with_capacity(idx + '…'.len_utf8());
+            out.push_str(&text[..idx]);
+            out.push('…');
+            return out;
+        }
     }
+    text.to_string()
 }
 
 #[cfg(test)]

@@ -3,6 +3,15 @@ pub struct Battery {
     pub state: String,
 }
 
+fn trim_in_place(s: &mut String) {
+    let end = s.trim_end().len();
+    s.truncate(end);
+    let start = s.len() - s.trim_start().len();
+    if start > 0 {
+        s.drain(..start);
+    }
+}
+
 pub fn battery_info() -> Option<Battery> {
     let entries = std::fs::read_dir("/sys/class/power_supply/").ok()?;
 
@@ -16,20 +25,21 @@ pub fn battery_info() -> Option<Battery> {
             continue;
         }
 
-        let percent = match std::fs::read_to_string(entry.path().join("capacity")) {
-            Ok(value) => value,
-            Err(_) => continue,
+        let mut path = entry.path();
+        path.push("capacity");
+        let Ok(mut percent) = std::fs::read_to_string(&path) else {
+            continue;
         };
 
-        let state = match std::fs::read_to_string(entry.path().join("status")) {
-            Ok(value) => value,
-            Err(_) => continue,
+        path.set_file_name("status");
+        let Ok(mut state) = std::fs::read_to_string(&path) else {
+            continue;
         };
 
-        return Some(Battery {
-            percent: percent.trim().to_string(),
-            state: state.trim().to_string(),
-        });
+        trim_in_place(&mut percent);
+        trim_in_place(&mut state);
+
+        return Some(Battery { percent, state });
     }
 
     None

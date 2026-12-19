@@ -33,14 +33,9 @@ impl AlbumArt {
 }
 
 /// Queries `mpris:artUrl` from the active MPRIS player, if any.
+#[allow(dead_code)]
 pub fn current_art_url() -> Option<String> {
-    let finder = mpris::PlayerFinder::new().ok()?;
-    let player = finder.find_active().ok()?;
-    let metadata = player.get_metadata().ok()?;
-    metadata
-        .art_url()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    crate::data::music::current_track_and_art(true).1
 }
 
 /// Decodes PNG, JPEG, or WebP bytes into a pre-blurred [`AlbumArt`].
@@ -48,7 +43,7 @@ pub fn decode_and_prepare(bytes: &[u8]) -> Option<AlbumArt> {
     if bytes.is_empty() || bytes.len() > MAX_ART_BYTES {
         return None;
     }
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     AlbumArt::from_rgba_blurred(img.as_raw(), w, h)
 }
@@ -133,47 +128,67 @@ pub fn blur_and_crop(
 
 fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     let win = (r * 2 + 1) as u32;
+    let w_max = w as isize - 1;
+    let r_i = r as isize;
     for y in 0..h {
         let row = y * w * 4;
+        let mut sr = 0u32;
+        let mut sg = 0u32;
+        let mut sb = 0u32;
+        for k in -r_i..=r_i {
+            let sx = k.clamp(0, w_max) as usize;
+            let idx = row + sx * 4;
+            sr += src[idx] as u32;
+            sg += src[idx + 1] as u32;
+            sb += src[idx + 2] as u32;
+        }
         for x in 0..w {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            for k in -(r as isize)..=(r as isize) {
-                let sx = (x as isize + k).clamp(0, w as isize - 1) as usize;
-                let idx = row + sx * 4;
-                sr += src[idx] as u32;
-                sg += src[idx + 1] as u32;
-                sb += src[idx + 2] as u32;
-            }
             let out = row + x * 4;
             dst[out] = (sr / win) as u8;
             dst[out + 1] = (sg / win) as u8;
             dst[out + 2] = (sb / win) as u8;
             dst[out + 3] = 255;
+
+            let rem_x = (x as isize - r_i).clamp(0, w_max) as usize;
+            let add_x = (x as isize + r_i + 1).clamp(0, w_max) as usize;
+            let ri = row + rem_x * 4;
+            let ai = row + add_x * 4;
+            sr = sr + src[ai] as u32 - src[ri] as u32;
+            sg = sg + src[ai + 1] as u32 - src[ri + 1] as u32;
+            sb = sb + src[ai + 2] as u32 - src[ri + 2] as u32;
         }
     }
 }
 
 fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     let win = (r * 2 + 1) as u32;
+    let h_max = h as isize - 1;
+    let r_i = r as isize;
     for x in 0..w {
+        let mut sr = 0u32;
+        let mut sg = 0u32;
+        let mut sb = 0u32;
+        for k in -r_i..=r_i {
+            let sy = k.clamp(0, h_max) as usize;
+            let idx = (sy * w + x) * 4;
+            sr += src[idx] as u32;
+            sg += src[idx + 1] as u32;
+            sb += src[idx + 2] as u32;
+        }
         for y in 0..h {
-            let mut sr = 0u32;
-            let mut sg = 0u32;
-            let mut sb = 0u32;
-            for k in -(r as isize)..=(r as isize) {
-                let sy = (y as isize + k).clamp(0, h as isize - 1) as usize;
-                let idx = (sy * w + x) * 4;
-                sr += src[idx] as u32;
-                sg += src[idx + 1] as u32;
-                sb += src[idx + 2] as u32;
-            }
             let out = (y * w + x) * 4;
             dst[out] = (sr / win) as u8;
             dst[out + 1] = (sg / win) as u8;
             dst[out + 2] = (sb / win) as u8;
             dst[out + 3] = 255;
+
+            let rem_y = (y as isize - r_i).clamp(0, h_max) as usize;
+            let add_y = (y as isize + r_i + 1).clamp(0, h_max) as usize;
+            let ri = (rem_y * w + x) * 4;
+            let ai = (add_y * w + x) * 4;
+            sr = sr + src[ai] as u32 - src[ri] as u32;
+            sg = sg + src[ai + 1] as u32 - src[ri + 1] as u32;
+            sb = sb + src[ai + 2] as u32 - src[ri + 2] as u32;
         }
     }
 }
@@ -194,7 +209,7 @@ fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
                 "--max-time",
                 "4",
                 "--max-filesize",
-                &MAX_ART_BYTES.to_string(),
+                "8388608",
                 url,
             ])
             .output()
