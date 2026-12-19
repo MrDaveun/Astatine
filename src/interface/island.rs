@@ -1405,12 +1405,17 @@ fn draw_art_pill(
             Some(mask),
         );
 
-        // 2) Proportional blurred cover anchored on the right with a feathered left edge
-        //    so the artwork stays recognizable with zero vertical seam in both compact & expanded states.
-        let cover_scale_mul = lerp(1.22, 1.18, expand_t) * settle_zoom;
-        let scale = (h * cover_scale_mul) / art.height as f32;
-        let draw_w = art.width as f32 * scale;
-        let draw_h = art.height as f32 * scale;
+        // 2) Proportional cover anchored on the right with a feathered left edge.
+        //    Cross-fades smoothly from blurred (compact) to crisp (expanded) so the
+        //    cover clearly focuses in as the card opens.
+        let cover_scale_mul = lerp(1.22, 1.04, expand_t) * settle_zoom;
+        let (sharp_bytes, sharp_w, sharp_h) = art.sharp_layer();
+        let sharp_src = PixmapRef::from_bytes(sharp_bytes, sharp_w, sharp_h);
+        let draw_ref_h = sharp_src.map_or(art.height as f32, |_| sharp_h as f32);
+        let draw_ref_w = sharp_src.map_or(art.width as f32, |_| sharp_w as f32);
+        let scale_sharp = (h * cover_scale_mul) / draw_ref_h;
+        let draw_w = draw_ref_w * scale_sharp;
+        let draw_h = draw_ref_h * scale_sharp;
         let tile_w = draw_w.ceil().max(1.0) as u32;
         let tile_h = h.ceil().max(1.0) as u32;
         if art_tile
@@ -1421,18 +1426,45 @@ fn draw_art_pill(
         }
         if let Some(tile) = art_tile.as_mut() {
             tile.data_mut().fill(0);
-            tile.draw_pixmap(
-                0,
-                0,
-                src,
-                &PixmapPaint {
-                    quality: FilterQuality::Bilinear,
-                    ..PixmapPaint::default()
-                },
-                Transform::from_row(scale, 0.0, 0.0, scale, 0.0, (h - draw_h) * 0.5),
-                None,
-            );
-            let feather_end = lerp(0.42, 0.48, expand_t);
+            let blur_scale = (h * cover_scale_mul) / art.height as f32;
+            let blur_draw_h = art.height as f32 * blur_scale;
+            if expand_t < 0.99 || sharp_src.is_none() {
+                tile.draw_pixmap(
+                    0,
+                    0,
+                    src,
+                    &PixmapPaint {
+                        quality: FilterQuality::Bilinear,
+                        ..PixmapPaint::default()
+                    },
+                    Transform::from_row(blur_scale, 0.0, 0.0, blur_scale, 0.0, (h - blur_draw_h) * 0.5),
+                    None,
+                );
+            }
+            if expand_t > 0.01 {
+                if let Some(crisp) = sharp_src {
+                    tile.draw_pixmap(
+                        0,
+                        0,
+                        crisp,
+                        &PixmapPaint {
+                            opacity: expand_t.clamp(0.0, 1.0),
+                            quality: FilterQuality::Bilinear,
+                            ..PixmapPaint::default()
+                        },
+                        Transform::from_row(
+                            scale_sharp,
+                            0.0,
+                            0.0,
+                            scale_sharp,
+                            0.0,
+                            (h - draw_h) * 0.5,
+                        ),
+                        None,
+                    );
+                }
+            }
+            let feather_end = lerp(0.42, 0.34, expand_t);
             if let (Some(tile_rect), Some(feather)) = (
                 Rect::from_xywh(0.0, 0.0, tile_w as f32, tile_h as f32),
                 LinearGradient::new(
@@ -1460,7 +1492,7 @@ fn draw_art_pill(
                 quality: FilterQuality::Bilinear,
                 ..PixmapPaint::default()
             };
-            let right_inset = lerp(1.0, 4.0, expand_t);
+            let right_inset = lerp(1.0, 0.0, expand_t);
             target.draw_pixmap(
                 0,
                 0,
@@ -1482,10 +1514,13 @@ fn draw_art_pill(
         blit_art(canvas, curr, art_ease * appear_alpha, zoom);
     }
 
-    // Horizontal gradient: pure black behind buttons -> smooth fade across middle -> clear blurred cover on right.
-    let btn_stop = (buttons_end_local_x / w.max(1.0)).clamp(0.18, lerp(0.44, 0.56, expand_t));
-    let mid_stop = (btn_stop + lerp(0.24, 0.16, expand_t)).min(0.76);
-    let right_veil = lerp(28.0, 18.0, expand_t).round() as u8;
+    // Horizontal gradient: pure black behind buttons -> smooth fade across middle -> clear cover on right.
+    let btn_stop = (buttons_end_local_x / w.max(1.0)).clamp(0.18, lerp(0.44, 0.52, expand_t));
+    let mid_stop = (btn_stop + lerp(0.24, 0.14, expand_t)).min(0.76);
+    let mid_alpha = lerp(190.0, 140.0, expand_t).round() as u8;
+    let cover_edge_alpha = lerp(118.0, 44.0, expand_t).round() as u8;
+    let near_right_alpha = lerp(76.0, 16.0, expand_t).round() as u8;
+    let right_veil = lerp(28.0, 6.0, expand_t).round() as u8;
     if let (Some(rect), Some(shader)) = (
         Rect::from_xywh(lx, ly, w, h),
         LinearGradient::new(
@@ -1494,8 +1529,9 @@ fn draw_art_pill(
             vec![
                 GradientStop::new(0.0, Color::from_rgba8(6, 6, 8, 255)),
                 GradientStop::new(btn_stop, Color::from_rgba8(6, 6, 8, 254)),
-                GradientStop::new(mid_stop, Color::from_rgba8(6, 6, 8, 190)),
-                GradientStop::new(0.84, Color::from_rgba8(6, 6, 8, 76)),
+                GradientStop::new(mid_stop, Color::from_rgba8(6, 6, 8, mid_alpha)),
+                GradientStop::new(0.78, Color::from_rgba8(6, 6, 8, cover_edge_alpha)),
+                GradientStop::new(0.86, Color::from_rgba8(6, 6, 8, near_right_alpha)),
                 GradientStop::new(1.0, Color::from_rgba8(6, 6, 8, right_veil)),
             ],
             SpreadMode::Pad,

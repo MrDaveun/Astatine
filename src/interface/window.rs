@@ -35,6 +35,7 @@ use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use super::battery::draw_battery_colored;
 use super::cat::{draw_cat_animated, CatAnimator};
 use super::island::Island;
+use super::metrics::MetricsPanel;
 use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
 use super::pixels::rgba_to_argb;
 use super::text::TextRenderer;
@@ -44,7 +45,7 @@ use crate::data::clock::write_clock_time;
 use crate::data::config::{Colors, Config, ConfigWatcher, ModulesConfig, Rgba};
 use crate::data::cpu::CpuSampler;
 use crate::data::network::{network_info, NetworkKind, NetworkStatus};
-use crate::data::ram::ram_percent;
+use crate::data::ram::{ram_details, ram_percent};
 use crate::data::workspaces::{self, Workspace};
 
 // ---- Compact bar measurements (in pixels) ----
@@ -118,6 +119,9 @@ struct Bar {
     pixmap: Option<Pixmap>,
     text: TextRenderer,
     island: Island,
+    metrics_panel: MetricsPanel,
+    metrics_hit: Option<(f32, f32, f32, f32)>,
+    metrics_hovered: bool,
     exit: bool,
     configured: bool,
     start: Instant,
@@ -294,16 +298,64 @@ fn paint_side_pills(
     colors: &Colors,
     modules: &ModulesConfig,
 ) -> (f32, f32) {
+    paint_side_pills_inner(
+        pixmap,
+        text,
+        clock,
+        cpu_val,
+        ram_val,
+        workspaces_list,
+        ws_hits,
+        hovered_ws,
+        ws_indicator_x,
+        ws_indicator_target,
+        network,
+        elapsed,
+        battery,
+        battery_text,
+        colors,
+        modules,
+        None,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_side_pills_inner(
+    pixmap: &mut Pixmap,
+    text: &mut TextRenderer,
+    clock: &str,
+    cpu_val: &str,
+    ram_val: &str,
+    workspaces_list: &[Workspace],
+    ws_hits: &mut Vec<WsHit>,
+    hovered_ws: Option<i32>,
+    ws_indicator_x: &mut Option<f32>,
+    ws_indicator_target: &mut Option<f32>,
+    network: NetworkStatus,
+    elapsed: f32,
+    battery: Option<&Battery>,
+    battery_text: &str,
+    colors: &Colors,
+    modules: &ModulesConfig,
+    mut metrics_hit: Option<&mut Option<(f32, f32, f32, f32)>>,
+    metrics_hovered: bool,
+    metrics_expanded: bool,
+) -> (f32, f32) {
     let w = pixmap.width() as f32;
     let h = (HEIGHT as f32).min(pixmap.height() as f32);
     let pill_y = (h - PILL_HEIGHT) * 0.5;
     ws_hits.clear();
+    if let Some(slot) = metrics_hit.as_deref_mut() {
+        *slot = None;
+    }
 
     let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
     let divider_w = 1.0;
     let mut left_end = if modules.cat { METRICS_PILL_X - PILL_GAP } else { PADDING_X - PILL_GAP };
 
-    // ---- Left pill: CPU & RAM together ----
+    // ---- Left pill: CPU & RAM together (click to expand details) ----
     if modules.metrics {
         let metrics_x = if modules.cat { METRICS_PILL_X } else { PADDING_X };
         let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
@@ -321,15 +373,35 @@ fn paint_side_pills(
             + LABEL_VALUE_GAP
             + ram_val_w;
 
+        let metrics_border = if metrics_expanded {
+            colors.accent_border()
+        } else if metrics_hovered {
+            (255, 255, 255, 62)
+        } else {
+            PILL_BORDER
+        };
+        let metrics_fill = if metrics_hovered && !metrics_expanded {
+            (
+                colors.pill.0.saturating_add(10),
+                colors.pill.1.saturating_add(10),
+                colors.pill.2.saturating_add(12),
+                colors.pill.3,
+            )
+        } else {
+            colors.pill
+        };
         draw_pill(
             pixmap,
             metrics_x,
             pill_y,
             metrics_pill_w,
             PILL_HEIGHT,
-            colors.pill,
-            PILL_BORDER,
+            metrics_fill,
+            metrics_border,
         );
+        if let Some(slot) = metrics_hit.as_deref_mut() {
+            *slot = Some((metrics_x, pill_y, metrics_pill_w, PILL_HEIGHT));
+        }
 
         let cpu_label_x = metrics_x + PILL_PAD_X;
         let cpu_val_x = cpu_label_x + cpu_label_w + LABEL_VALUE_GAP;
@@ -620,6 +692,7 @@ impl Bar {
     fn current_frame_interval(&self) -> Duration {
         if self.island.is_animating()
             || self.ws_is_animating()
+            || (self.config.modules.metrics && self.metrics_panel.is_animating())
             || (self.config.modules.cat && self.cat_anim.is_transitioning())
         {
             ANIM_FRAME_INTERVAL
@@ -629,11 +702,17 @@ impl Bar {
     }
 
     fn sync_surface_height(&mut self) {
-        let needed = if self.config.modules.island {
+        let island_h = if self.config.modules.island {
             self.island.required_surface_height(HEIGHT)
         } else {
             HEIGHT
         };
+        let metrics_h = if self.config.modules.metrics {
+            self.metrics_panel.required_surface_height(HEIGHT)
+        } else {
+            HEIGHT
+        };
+        let needed = island_h.max(metrics_h);
         if needed != self.requested_height {
             self.requested_height = needed;
             self.layer.set_size(0, needed);
@@ -648,6 +727,11 @@ impl Bar {
         self.colors = cfg.colors;
         self.island.set_colors(cfg.colors);
         self.island.set_config(cfg.island, cfg.animations);
+        self.metrics_panel.set_colors(cfg.colors);
+        self.metrics_panel.set_animations(cfg.animations);
+        if !cfg.modules.metrics {
+            self.metrics_panel.close();
+        }
         if !cfg.animations.enabled || !cfg.modules.cat {
             self.cat_anim.snap();
         }
@@ -663,6 +747,7 @@ impl Bar {
 
     fn advance_animations(&mut self, dt_secs: f32) {
         self.island.advance(dt_secs);
+        self.metrics_panel.advance(dt_secs);
         self.cat_anim.advance(dt_secs, self.config.animations);
         if let (Some(curr), Some(target)) = (self.ws_indicator_x, self.ws_indicator_target) {
             if !self.config.animations.enabled {
@@ -681,14 +766,29 @@ impl Bar {
         self.sync_surface_height();
     }
 
+    fn sample_detailed_metrics(&mut self) -> f32 {
+        let usage = self.cpu.sample_details(self.metrics_panel.cpu_details_mut());
+        self.metrics_panel.push_cpu_sample(usage);
+        let ram = ram_details();
+        format_percent(&mut self.ram_text, ram.percent());
+        self.metrics_panel.set_ram_details(ram);
+        usage
+    }
+
     /// Refreshes CPU, RAM, battery, clock, cat state, and center island (once per second).
     fn sample_metrics(&mut self) {
-        let usage = self.cpu.sample();
+        let usage = if self.config.modules.metrics && self.metrics_panel.is_visible() {
+            self.sample_detailed_metrics()
+        } else {
+            let usage = self.cpu.sample();
+            self.metrics_panel.push_cpu_sample(usage);
+            format_percent(&mut self.ram_text, ram_percent());
+            usage
+        };
         self.cat_state = state_cat(usage);
         self.cat_anim
             .set_target(self.cat_state, self.config.animations.enabled && self.config.modules.cat);
         format_percent(&mut self.cpu_text, usage);
-        format_percent(&mut self.ram_text, ram_percent());
         self.battery = battery_info();
         format_battery_text(&mut self.battery_text, self.battery.as_ref());
         self.network = network_info();
@@ -714,6 +814,11 @@ impl Bar {
 
     fn hit_test_workspace(&self, x: f32, y: f32) -> Option<i32> {
         self.ws_hits.iter().find(|h| h.contains(x, y)).map(|h| h.id)
+    }
+
+    fn hit_test_metrics(&self, x: f32, y: f32) -> bool {
+        self.metrics_hit
+            .is_some_and(|(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
     }
 
     /// Ensures the reusable `Pixmap` matches `(width, height)` and clears it.
@@ -755,7 +860,7 @@ impl Bar {
                 self.colors.accent_rgb(),
             );
         }
-        let (island_min_x, island_max_x) = paint_side_pills(
+        let (island_min_x, island_max_x) = paint_side_pills_inner(
             pixmap,
             &mut self.text,
             &self.clock_text,
@@ -772,6 +877,9 @@ impl Bar {
             &self.battery_text,
             &self.colors,
             &self.config.modules,
+            Some(&mut self.metrics_hit),
+            self.metrics_hovered,
+            self.metrics_panel.is_open(),
         );
         if self.config.modules.island {
             self.island.draw(
@@ -782,6 +890,13 @@ impl Bar {
                 island_min_x,
                 island_max_x,
             );
+        }
+        if self.config.modules.metrics {
+            if let Some((mx, _, _, _)) = self.metrics_hit {
+                self.metrics_panel.set_anchor_x(mx);
+            }
+            self.metrics_panel
+                .draw(pixmap, &mut self.text, w as f32, HEIGHT as f32);
         }
 
         let stride = w as i32 * 4;
@@ -800,12 +915,21 @@ impl Bar {
         rgba_to_argb(pixmap.data(), canvas);
 
         let surface = self.layer.wl_surface();
-        // Keep transparent areas beside the expanded music card click-through to windows below.
+        // Keep transparent areas beside expanded cards click-through to windows below.
         if h > HEIGHT {
             if let Ok(region) = Region::new(&self.compositor) {
                 region.add(0, 0, w as i32, HEIGHT as i32);
                 if self.config.modules.island {
                     if let Some((rx, ry, rw, rh, _)) = self.island.expanded_rect() {
+                        let ix = (rx.floor() as i32 - 2).max(0);
+                        let iy = ry.floor() as i32;
+                        let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
+                        let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
+                        region.add(ix, iy, iw, ih);
+                    }
+                }
+                if self.config.modules.metrics {
+                    if let Some((rx, ry, rw, rh, _)) = self.metrics_panel.expanded_rect() {
                         let ix = (rx.floor() as i32 - 2).max(0);
                         let iy = ry.floor() as i32;
                         let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
@@ -900,6 +1024,9 @@ pub fn run() -> Result<(), String> {
     if config.modules.island {
         island.refresh();
     }
+    let mut metrics_panel = MetricsPanel::new();
+    metrics_panel.set_colors(colors);
+    metrics_panel.set_animations(config.animations);
     let initial_height = if config.modules.island {
         island.required_surface_height(HEIGHT)
     } else {
@@ -944,6 +1071,9 @@ pub fn run() -> Result<(), String> {
         pixmap: None,
         text,
         island,
+        metrics_panel,
+        metrics_hit: None,
+        metrics_hovered: false,
         exit: false,
         configured: false,
         start: now,
@@ -1080,6 +1210,11 @@ impl PointerHandler for Bar {
                         self.hovered_ws = next_ws;
                         needs_redraw = true;
                     }
+                    let next_metrics = self.hit_test_metrics(x, y);
+                    if next_metrics != self.metrics_hovered {
+                        self.metrics_hovered = next_metrics;
+                        needs_redraw = true;
+                    }
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.island.set_hover(None) {
@@ -1088,13 +1223,45 @@ impl PointerHandler for Bar {
                     if self.hovered_ws.take().is_some() {
                         needs_redraw = true;
                     }
+                    if self.metrics_hovered {
+                        self.metrics_hovered = false;
+                        needs_redraw = true;
+                    }
                 }
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    if let Some(ws_id) = self.hit_test_workspace(x, y) {
+                    if self.hit_test_metrics(x, y) {
+                        if self.metrics_panel.toggle() {
+                            let fresh_window = self.last_sample.elapsed() >= Duration::from_millis(250);
+                            if fresh_window {
+                                let usage = self.sample_detailed_metrics();
+                                self.cat_state = state_cat(usage);
+                                self.cat_anim.set_target(
+                                    self.cat_state,
+                                    self.config.animations.enabled && self.config.modules.cat,
+                                );
+                                format_percent(&mut self.cpu_text, usage);
+                                self.last_sample = Instant::now();
+                            } else {
+                                let prev_pct = self.metrics_panel.cpu_details_mut().total_percent;
+                                let _ = self.cpu.sample_details(self.metrics_panel.cpu_details_mut());
+                                self.metrics_panel.cpu_details_mut().total_percent = prev_pct;
+                                let ram = ram_details();
+                                format_percent(&mut self.ram_text, ram.percent());
+                                self.metrics_panel.set_ram_details(ram);
+                            }
+                        }
+                        self.sync_surface_height();
+                        needs_redraw = true;
+                    } else if let Some(ws_id) = self.hit_test_workspace(x, y) {
+                        self.metrics_panel.close();
                         workspaces::switch_to(ws_id);
                         self.poll_workspaces();
                         needs_redraw = true;
                     } else if self.island.click(x, y) {
+                        self.metrics_panel.close();
+                        needs_redraw = true;
+                    } else if self.metrics_panel.is_open() && !self.metrics_panel.contains(x, y) {
+                        self.metrics_panel.close();
                         needs_redraw = true;
                     }
                 }

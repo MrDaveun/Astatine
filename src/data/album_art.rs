@@ -14,21 +14,48 @@ use std::thread;
 const ART_W: u32 = 64;
 const ART_H: u32 = 64;
 const BLUR_RADIUS: usize = 3;
+const SHARP_W: u32 = 96;
+const SHARP_H: u32 = 96;
+const SHARP_BLUR_RADIUS: usize = 1;
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 
-/// Pre-cropped, pre-blurred RGBA album artwork ready for fast blitting.
+/// Pre-cropped RGBA album artwork: a softly blurred copy for the compact pill /
+/// ambient bleed, plus a crisp copy (`sharp_rgba`) for the expanded card.
 #[derive(Clone, Debug)]
 pub struct AlbumArt {
     pub width: u32,
     pub height: u32,
     /// Straight-alpha RGBA bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
+    pub sharp_width: u32,
+    pub sharp_height: u32,
+    /// Lightly softened higher-resolution RGBA bytes (`sharp_width * sharp_height * 4`).
+    pub sharp_rgba: Vec<u8>,
 }
 
 impl AlbumArt {
-    /// Converts raw RGBA pixels into a cropped, smoothly blurred [`AlbumArt`].
+    /// Converts raw RGBA pixels into both a smoothly blurred compact cover and a
+    /// crisp cover for the expanded music card.
     pub fn from_rgba_blurred(src_rgba: &[u8], src_w: u32, src_h: u32) -> Option<Self> {
-        blur_and_crop(src_rgba, src_w, src_h, ART_W, ART_H, BLUR_RADIUS)
+        let mut art = resize_and_blur(src_rgba, src_w, src_h, ART_W, ART_H, BLUR_RADIUS, 2)?;
+        if let Some(sharp) =
+            resize_and_blur(src_rgba, src_w, src_h, SHARP_W, SHARP_H, SHARP_BLUR_RADIUS, 1)
+        {
+            art.sharp_width = sharp.width;
+            art.sharp_height = sharp.height;
+            art.sharp_rgba = sharp.rgba;
+        }
+        Some(art)
+    }
+
+    /// Returns `(rgba, width, height)` for the crisp expanded cover, falling back
+    /// to the blurred copy if no crisp layer is present.
+    pub fn sharp_layer(&self) -> (&[u8], u32, u32) {
+        if !self.sharp_rgba.is_empty() && self.sharp_width > 0 && self.sharp_height > 0 {
+            (&self.sharp_rgba, self.sharp_width, self.sharp_height)
+        } else {
+            (&self.rgba, self.width, self.height)
+        }
     }
 }
 
@@ -38,7 +65,7 @@ pub fn current_art_url() -> Option<String> {
     crate::data::music::current_track_and_art(true).1
 }
 
-/// Decodes PNG, JPEG, or WebP bytes into a pre-blurred [`AlbumArt`].
+/// Decodes PNG, JPEG, or WebP bytes into a prepared [`AlbumArt`].
 pub fn decode_and_prepare(bytes: &[u8]) -> Option<AlbumArt> {
     if bytes.is_empty() || bytes.len() > MAX_ART_BYTES {
         return None;
@@ -49,7 +76,7 @@ pub fn decode_and_prepare(bytes: &[u8]) -> Option<AlbumArt> {
 }
 
 /// Center cover-crops, bilinearly resizes to `(dst_w, dst_h)`, and runs a
-/// 3-pass separable box blur (close approximation to Gaussian blur).
+/// 2-pass separable box blur (close approximation to Gaussian blur).
 pub fn blur_and_crop(
     src_rgba: &[u8],
     src_w: u32,
@@ -57,6 +84,18 @@ pub fn blur_and_crop(
     dst_w: u32,
     dst_h: u32,
     radius: usize,
+) -> Option<AlbumArt> {
+    resize_and_blur(src_rgba, src_w, src_h, dst_w, dst_h, radius, 2)
+}
+
+fn resize_and_blur(
+    src_rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    radius: usize,
+    passes: usize,
 ) -> Option<AlbumArt> {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return None;
@@ -111,9 +150,9 @@ pub fn blur_and_crop(
         }
     }
 
-    if radius > 0 {
+    if radius > 0 && passes > 0 {
         let mut scratch = vec![0u8; buf.len()];
-        for _ in 0..2 {
+        for _ in 0..passes {
             box_blur_h(&buf, &mut scratch, w, h, radius);
             box_blur_v(&scratch, &mut buf, w, h, radius);
         }
@@ -123,6 +162,9 @@ pub fn blur_and_crop(
         width: dst_w,
         height: dst_h,
         rgba: buf,
+        sharp_width: 0,
+        sharp_height: 0,
+        sharp_rgba: Vec::new(),
     })
 }
 
@@ -359,6 +401,32 @@ mod tests {
         let art = decode_and_prepare(&png_bytes).expect("decoded png");
         assert_eq!(art.width, ART_W);
         assert_eq!(art.height, ART_H);
+        assert_eq!(art.sharp_width, SHARP_W);
+        assert_eq!(art.sharp_height, SHARP_H);
         assert!(art.rgba[0] > 150 && art.rgba[2] > 180);
+        assert!(art.sharp_rgba[0] > 150 && art.sharp_rgba[2] > 180);
+    }
+
+    #[test]
+    fn sharp_layer_preserves_stronger_edge_contrast() {
+        let (sw, sh) = (96usize, 96usize);
+        let mut src = vec![0u8; sw * sh * 4];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = (y * sw + x) * 4;
+                let val = if x < sw / 2 { 255 } else { 0 };
+                src[i] = val;
+                src[i + 1] = val;
+                src[i + 2] = val;
+                src[i + 3] = 255;
+            }
+        }
+        let art = AlbumArt::from_rgba_blurred(&src, sw as u32, sh as u32).expect("art");
+        let (sharp, w, h) = art.sharp_layer();
+        assert_eq!((w, h), (SHARP_W, SHARP_H));
+        // Sample 4 pixels left of center: sharp copy stays bright white while blurred fades into mid-gray.
+        let s_idx = ((h as usize / 2) * w as usize + (w as usize / 2 - 4)) * 4;
+        let b_idx = ((art.height as usize / 2) * art.width as usize + (art.width as usize / 2 - 3)) * 4;
+        assert!(sharp[s_idx] > art.rgba[b_idx], "expected sharp cover to retain crisper contrast");
     }
 }
