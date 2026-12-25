@@ -58,6 +58,46 @@ enum IfaceClass {
     Ignored,
 }
 
+/// Detailed snapshot populated lazily only when the network dropdown card is open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkDetails {
+    pub status: NetworkStatus,
+    pub interface: Option<String>,
+    pub vpn_interface: Option<String>,
+    pub ipv4: Option<String>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+impl NetworkDetails {
+    pub fn status_label(&self) -> &'static str {
+        if self.status.limited {
+            return "Limited";
+        }
+        match self.status.kind {
+            NetworkKind::Ethernet => "Connected",
+            NetworkKind::Wifi { .. } => "Connected",
+            NetworkKind::Cellular => "Connected",
+            NetworkKind::VpnOnly => "VPN Only",
+            NetworkKind::Connecting => "Connecting",
+            NetworkKind::Airplane => "Airplane",
+            NetworkKind::Offline => "Offline",
+        }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match self.status.kind {
+            NetworkKind::Ethernet => "Ethernet",
+            NetworkKind::Wifi { .. } => "Wi-Fi",
+            NetworkKind::Cellular => "Cellular",
+            NetworkKind::VpnOnly => "VPN Tunnel",
+            NetworkKind::Connecting => "Connecting",
+            NetworkKind::Airplane => "Airplane Mode",
+            NetworkKind::Offline => "Disconnected",
+        }
+    }
+}
+
 /// Reads the current Linux network status safely (never panics).
 pub fn network_info() -> NetworkStatus {
     let ifaces = read_sys_interfaces(Path::new("/sys/class/net"));
@@ -97,6 +137,131 @@ pub fn network_info() -> NetworkStatus {
     };
 
     resolve_status(&ifaces, &wireless_map, has_default_route, rfkill_blocked)
+}
+
+/// Reads detailed network metrics for the expanded network dropdown card.
+pub fn network_details() -> NetworkDetails {
+    let ifaces = read_sys_interfaces(Path::new("/sys/class/net"));
+    let eth_up = ifaces.iter().any(|i| i.class == IfaceClass::Ethernet && i.up);
+    let wifi_up = ifaces.iter().any(|i| i.class == IfaceClass::Wifi && i.up);
+    let any_up = eth_up
+        || wifi_up
+        || ifaces.iter().any(|i| {
+            matches!(i.class, IfaceClass::Cellular | IfaceClass::Vpn) && i.up
+        });
+    let any_connecting = !any_up && ifaces.iter().any(|i| i.connecting);
+
+    let wireless_map = if !eth_up && wifi_up {
+        fs::read_to_string("/proc/net/wireless")
+            .map(|s| parse_proc_wireless(&s))
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let has_default_route = if any_up {
+        fs::read_to_string("/proc/net/route")
+            .map(|s| has_ipv4_default_route(&s))
+            .unwrap_or(false)
+            || fs::read_to_string("/proc/net/ipv6_route")
+                .map(|s| has_ipv6_default_route(&s))
+                .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let rfkill_blocked = if !any_up && !any_connecting {
+        is_wlan_rfkill_blocked(Path::new("/sys/class/rfkill"))
+    } else {
+        false
+    };
+
+    let status = resolve_status(&ifaces, &wireless_map, has_default_route, rfkill_blocked);
+    let primary = ifaces
+        .iter()
+        .find(|i| i.class == IfaceClass::Ethernet && i.up)
+        .or_else(|| {
+            ifaces
+                .iter()
+                .filter(|i| i.class == IfaceClass::Wifi && i.up)
+                .max_by_key(|i| wireless_map.get(&i.name).copied().unwrap_or(0))
+        })
+        .or_else(|| ifaces.iter().find(|i| i.class == IfaceClass::Cellular && i.up))
+        .or_else(|| ifaces.iter().find(|i| i.class == IfaceClass::Vpn && i.up));
+
+    let vpn_interface = ifaces
+        .iter()
+        .find(|i| i.class == IfaceClass::Vpn && i.up)
+        .map(|i| i.name.clone());
+
+    let (interface, ipv4, rx_bytes, tx_bytes) = if let Some(iface) = primary {
+        let base = Path::new("/sys/class/net").join(&iface.name).join("statistics");
+        let rx = read_u64_file(&base.join("rx_bytes")).unwrap_or(0);
+        let tx = read_u64_file(&base.join("tx_bytes")).unwrap_or(0);
+        let ip = read_ipv4_addr(&iface.name);
+        (Some(iface.name.clone()), ip, rx, tx)
+    } else {
+        (None, None, 0, 0)
+    };
+
+    NetworkDetails {
+        status,
+        interface,
+        vpn_interface,
+        ipv4,
+        rx_bytes,
+        tx_bytes,
+    }
+}
+
+fn read_u64_file(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+}
+
+fn read_ipv4_addr(iface: &str) -> Option<String> {
+    let out = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "dev", iface, "scope", "global"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_ip_addr_line(&text)
+}
+
+fn parse_ip_addr_line(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let mut cols = line.split_whitespace();
+        while let Some(tok) = cols.next() {
+            if tok == "inet" {
+                let addr_cidr = cols.next()?;
+                let ip = addr_cidr.split('/').next().unwrap_or(addr_cidr);
+                if !ip.is_empty() {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Formats a byte rate/count cleanly into `buf` (e.g. `12.4 MiB`, `420 KiB`, `1.2 GiB`).
+pub fn fmt_bytes_into(bytes: u64, out: &mut String) {
+    use std::fmt::Write as _;
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        let _ = write!(out, "{:.1} GiB", b / GIB);
+    } else if b >= MIB {
+        let _ = write!(out, "{:.1} MiB", b / MIB);
+    } else if b >= KIB {
+        let _ = write!(out, "{:.0} KiB", b / KIB);
+    } else {
+        let _ = write!(out, "{bytes} B");
+    }
 }
 
 fn read_sys_interfaces(net_root: &Path) -> Vec<IfaceSample> {
@@ -513,6 +678,26 @@ wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
             resolve_status(&[], &wireless, false, false).kind,
             NetworkKind::Offline
         );
+    }
+
+    #[test]
+    fn parses_ip_and_formats_bytes() {
+        let sample = "2: wlan0    inet 10.0.0.50/24 brd 10.0.0.255 scope global dynamic wlan0\\       valid_lft 86000sec preferred_lft 86000sec\n";
+        assert_eq!(parse_ip_addr_line(sample).as_deref(), Some("10.0.0.50"));
+        assert_eq!(parse_ip_addr_line(""), None);
+
+        let mut buf = String::new();
+        fmt_bytes_into(512, &mut buf);
+        assert_eq!(buf, "512 B");
+        buf.clear();
+        fmt_bytes_into(2048, &mut buf);
+        assert_eq!(buf, "2 KiB");
+        buf.clear();
+        fmt_bytes_into(5 * 1024 * 1024, &mut buf);
+        assert_eq!(buf, "5.0 MiB");
+        buf.clear();
+        fmt_bytes_into(2 * 1024 * 1024 * 1024, &mut buf);
+        assert_eq!(buf, "2.0 GiB");
     }
 
     #[test]

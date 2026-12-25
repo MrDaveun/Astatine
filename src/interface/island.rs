@@ -538,6 +538,23 @@ impl Island {
         min_x: f32,
         max_x: f32,
     ) {
+        self.draw_at(pixmap, text, bar_w, 0.0, bar_h, min_x, max_x, false);
+    }
+
+    /// Draws the island anchored inside a bar at vertical offset `bar_y`.
+    /// When `bottom_anchor` is `true`, the expanded card grows upward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_at(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &mut TextRenderer,
+        bar_w: f32,
+        bar_y: f32,
+        bar_h: f32,
+        min_x: f32,
+        max_x: f32,
+        bottom_anchor: bool,
+    ) {
         self.prev_rect = None;
         self.play_rect = None;
         self.next_rect = None;
@@ -549,21 +566,27 @@ impl Island {
         }
 
         match self.mode {
-            IslandMode::Music => self.draw_music(pixmap, text, bar_w, bar_h, min_x, max_x),
+            IslandMode::Music => {
+                self.draw_music(pixmap, text, bar_w, bar_y, bar_h, min_x, max_x, bottom_anchor);
+            }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_music(
         &mut self,
         pixmap: &mut Pixmap,
         text: &mut TextRenderer,
         bar_w: f32,
+        bar_y: f32,
         bar_h: f32,
         min_x: f32,
         max_x: f32,
+        bottom_anchor: bool,
     ) {
         let available = max_x - min_x;
-        let y = (bar_h - ISLAND_HEIGHT) * 0.5;
+        let base_y = bar_y + (bar_h - ISLAND_HEIGHT) * 0.5;
+        let y = base_y;
         let compact_radius = ISLAND_HEIGHT * 0.5;
         let ease = ease_out_quint(self.transition_t);
 
@@ -613,7 +636,7 @@ impl Island {
             if let Some(dot) = PathBuilder::from_circle(start_x + dot_r, cy, dot_r) {
                 fill_path(pixmap, &dot, color);
             }
-            let base = text.centered_baseline(bar_h, TIME_FONT_SIZE) + dy;
+            let base = bar_y + text.centered_baseline(bar_h, TIME_FONT_SIZE) + dy;
             text.draw_baseline_clipped(
                 pixmap,
                 label,
@@ -663,8 +686,17 @@ impl Island {
 
         let max_allowed_w = lerp(available, expanded_max_w, exp);
         let pill_w = self.current_width.get_or_insert(self.target_width).min(max_allowed_w);
-        let surface_max_h = (pixmap.height() as f32 - y - 1.0).max(ISLAND_HEIGHT);
+        let surface_max_h = if bottom_anchor {
+            (base_y + ISLAND_HEIGHT - 1.0).max(ISLAND_HEIGHT)
+        } else {
+            (pixmap.height() as f32 - base_y - 1.0).max(ISLAND_HEIGHT)
+        };
         let pill_h = lerp(ISLAND_HEIGHT, EXPANDED_HEIGHT.min(surface_max_h), exp);
+        let y = if bottom_anchor {
+            base_y + ISLAND_HEIGHT - pill_h
+        } else {
+            base_y
+        };
         let radius = lerp(compact_radius, EXPANDED_RADIUS, exp).min(pill_h * 0.5);
 
         let compact_x = centered_clamped(bar_w, pill_w, min_x, max_x);
@@ -845,7 +877,8 @@ impl Island {
 
         let show_progress = self.island_cfg.show_progress && track_length > 0;
         let content_h = if show_progress { bar_h - 1.8 } else { bar_h };
-        let base_y = text.centered_baseline(content_h, LABEL_FONT_SIZE);
+        let bar_top = y - (bar_h - ISLAND_HEIGHT) * 0.5;
+        let base_y = bar_top + text.centered_baseline(content_h, LABEL_FONT_SIZE);
         let clip_l = text_left.floor() as i32;
         let clip_r = (text_left + max_label_w).ceil() as i32;
 
@@ -935,7 +968,7 @@ impl Island {
 
         if show_time {
             let time_x = text_right - time_w;
-            let time_y = text.centered_baseline(content_h, TIME_FONT_SIZE);
+            let time_y = bar_top + text.centered_baseline(content_h, TIME_FONT_SIZE);
             let t_clip_l = time_x.floor() as i32 - 1;
             let t_clip_r = text_right.ceil() as i32 + 1;
             if has_art {

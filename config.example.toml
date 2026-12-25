@@ -20,20 +20,32 @@ theme = "gold"
 # vpn = "#78D2E1"          # Active VPN indicator badge
 
 # Floating bar geometry (in pixels).
+# position: "top" (default) or "bottom" (cards automatically expand upward)
 [bar]
-margin_top = 6             # 0..=48
+position = "top"
+margin_top = 6             # 0..=48 (edge margin from top or bottom)
 margin_sides = 10          # 0..=64
 radius = 12                # 0..=17
 
 # Toggle individual bar widgets on or off.
+# Weather, audio, mic, and keyboard auto-hide gracefully when unavailable.
 [modules]
 cat = true
 metrics = true
 workspaces = true
+weather = true
 island = true
+mic = true
+keyboard = true
 network = true
+audio = true
 battery = true
 clock = true
+power = true
+
+# Optional CPU package temperature inside the compact metrics pill.
+[metrics]
+show_temp = false
 
 # Center music island behavior.
 # expand modes:
@@ -46,6 +58,19 @@ expand = "hover"
 album_art = true
 show_progress = true
 show_time = true
+
+# Clock pill and expandable calendar card.
+# locale: "auto" (default), "pt-br", or "en"
+[clock]
+show_seconds = false
+show_date = false
+locale = "auto"
+
+# Weather pill (non-blocking curl via wttr.in; auto-hides while offline).
+[weather]
+location = ""              # Empty = auto-detect by IP, or e.g. "Curitiba"
+unit = "c"                 # "c" or "f"
+refresh_minutes = 15       # 5..=120
 
 # Animation & transition controls.
 [animations]

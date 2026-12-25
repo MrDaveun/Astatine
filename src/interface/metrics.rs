@@ -219,6 +219,20 @@ impl MetricsPanel {
         bar_w: f32,
         bar_h: f32,
     ) {
+        self.draw_at(pixmap, text, bar_w, 0.0, bar_h, false);
+    }
+
+    /// Draws the floating CPU & RAM details card anchored below a top bar
+    /// or above a bottom bar.
+    pub fn draw_at(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &mut TextRenderer,
+        bar_w: f32,
+        bar_y: f32,
+        bar_h: f32,
+        bottom_anchor: bool,
+    ) {
         let exp = self.expand_t.clamp(0.0, 1.0);
         if exp <= 0.01 {
             self.card_rect = None;
@@ -227,10 +241,19 @@ impl MetricsPanel {
 
         let card_w = CARD_W.min((bar_w - 20.0).max(180.0));
         let full_h = self.card_height();
-        let card_h = (full_h * (0.28 + 0.72 * exp)).min((pixmap.height() as f32 - bar_h - 4.0).max(20.0));
-        let slide_y = (1.0 - exp) * -6.0;
+        let max_h = if bottom_anchor {
+            (bar_y - 4.0).max(20.0)
+        } else {
+            (pixmap.height() as f32 - (bar_y + bar_h) - 4.0).max(20.0)
+        };
+        let card_h = (full_h * (0.28 + 0.72 * exp)).min(max_h);
+        let slide = (1.0 - exp) * 6.0;
         let x = self.anchor_x.clamp(8.0, (bar_w - card_w - 8.0).max(8.0));
-        let y = bar_h + CARD_GAP_Y + slide_y;
+        let y = if bottom_anchor {
+            bar_y - CARD_GAP_Y - card_h + slide
+        } else {
+            bar_y + bar_h + CARD_GAP_Y - slide
+        };
 
         self.card_rect = Some((x, y, card_w, card_h, CARD_RADIUS));
 

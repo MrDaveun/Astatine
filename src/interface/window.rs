@@ -32,20 +32,32 @@ use smithay_client_toolkit::{
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
+use super::audio::{
+    draw_mic_icon, draw_speaker_icon, AudioPanel, AudioPanelAction, MIC_ICON_W, SPEAKER_ICON_W,
+};
 use super::battery::draw_battery_colored;
+use super::card::HitRect;
 use super::cat::{draw_cat_animated, CatAnimator};
+use super::clock::ClockPanel;
 use super::island::Island;
+use super::keyboard::{draw_keyboard_icon, ICON_WIDTH as KEYBOARD_ICON_WIDTH};
 use super::metrics::MetricsPanel;
 use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
+use super::network_panel::NetworkPanel;
 use super::pixels::rgba_to_argb;
+use super::power::{draw_power_icon, PowerPanel, ICON_WIDTH as POWER_ICON_WIDTH};
 use super::text::TextRenderer;
+use super::weather::{draw_weather_icon, ICON_WIDTH as WEATHER_ICON_WIDTH};
+use crate::data::audio::{AudioController, AudioState};
 use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
-use crate::data::clock::write_clock_time;
-use crate::data::config::{Colors, Config, ConfigWatcher, ModulesConfig, Rgba};
+use crate::data::clock::{use_pt_br, write_clock_time_fmt, write_date_short};
+use crate::data::config::{BarPosition, Colors, Config, ConfigWatcher, ModulesConfig, Rgba};
 use crate::data::cpu::CpuSampler;
-use crate::data::network::{network_info, NetworkKind, NetworkStatus};
+use crate::data::keyboard::{self, KeyboardLayout};
+use crate::data::network::{network_details, network_info, NetworkKind, NetworkStatus};
 use crate::data::ram::{ram_details, ram_percent};
+use crate::data::weather::{WeatherData, WeatherLoader};
 use crate::data::workspaces::{self, Workspace};
 
 // ---- Compact bar measurements (in pixels) ----
@@ -60,12 +72,20 @@ const LABEL_VALUE_GAP: f32 = 4.0;
 const BATTERY_ICON_SCALE: f32 = 0.76;
 const BATTERY_TEXT_GAP: f32 = 5.0;
 const NETWORK_ICON_SCALE: f32 = 0.84;
+const WEATHER_ICON_SCALE: f32 = 0.88;
+const WEATHER_TEXT_GAP: f32 = 4.0;
+const AUDIO_ICON_SCALE: f32 = 0.84;
+const AUDIO_TEXT_GAP: f32 = 4.0;
+const KBD_ICON_SCALE: f32 = 0.82;
+const KBD_TEXT_GAP: f32 = 4.5;
+const POWER_ICON_SCALE: f32 = 0.86;
 const WS_ITEM_W: f32 = 20.0;
 const WS_ITEM_H: f32 = 18.0;
 const WS_ITEM_GAP: f32 = 2.0;
 const WS_PILL_PAD_X: f32 = 4.0;
 const WS_LERP_SPEED: f32 = 18.0;
 const ISLAND_MARGIN_X: f32 = 10.0;
+const BTN_RIGHT: u32 = 0x111;
 #[cfg(test)]
 const RADIUS: f32 = 12.0;
 
@@ -104,6 +124,30 @@ impl WsHit {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PillHits {
+    metrics: Option<(f32, f32, f32, f32)>,
+    weather: Option<HitRect>,
+    mic: Option<HitRect>,
+    speaker: Option<HitRect>,
+    audio_pill: Option<HitRect>,
+    keyboard: Option<HitRect>,
+    network: Option<HitRect>,
+    clock: Option<HitRect>,
+    power: Option<HitRect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoveredPill {
+    Metrics,
+    Weather,
+    Audio,
+    Keyboard,
+    Network,
+    Clock,
+    Power,
+}
+
 /// Bar state. Holds everything the window needs.
 struct Bar {
     registry_state: RegistryState,
@@ -120,6 +164,12 @@ struct Bar {
     text: TextRenderer,
     island: Island,
     metrics_panel: MetricsPanel,
+    clock_panel: ClockPanel,
+    audio_panel: AudioPanel,
+    network_panel: NetworkPanel,
+    power_panel: PowerPanel,
+    hits: PillHits,
+    hovered_pill: Option<HoveredPill>,
     metrics_hit: Option<(f32, f32, f32, f32)>,
     metrics_hovered: bool,
     exit: bool,
@@ -136,6 +186,13 @@ struct Bar {
     hovered_ws: Option<i32>,
     ws_indicator_x: Option<f32>,
     ws_indicator_target: Option<f32>,
+    weather_loader: WeatherLoader,
+    weather_text: String,
+    audio_ctrl: AudioController,
+    audio_state: AudioState,
+    speaker_text: String,
+    mic_text: String,
+    keyboard: Option<KeyboardLayout>,
     battery: Option<Battery>,
     battery_text: String,
     network: NetworkStatus,
@@ -146,6 +203,7 @@ struct Bar {
     clock_text: String,
     cpu_text: String,
     ram_text: String,
+    temp_text: String,
 }
 
 /// Builds the outline of a rectangle with rounded corners.
@@ -212,18 +270,24 @@ fn fill_rect_rounded(
     pixmap.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
 }
 
-/// Paints the rounded, translucent bar background inside the top `HEIGHT` strip.
-fn paint_background_with_radius(pixmap: &mut Pixmap, bg: Rgba, radius: f32) {
+/// Paints the rounded, translucent bar background inside the `[bar_y, bar_y + HEIGHT)` strip.
+fn paint_background_at(pixmap: &mut Pixmap, bar_y: f32, bg: Rgba, radius: f32) {
     let w = pixmap.width() as f32;
     let h = (HEIGHT as f32).min(pixmap.height() as f32);
     let r = radius.clamp(0.0, h * 0.5);
-    let Some(path) = rounded_rect(0.0, 0.0, w, h, r) else {
+    let Some(path) = rounded_rect(0.0, bar_y, w, h, r) else {
         return;
     };
     let mut paint = Paint::default();
     paint.set_color_rgba8(bg.0, bg.1, bg.2, bg.3);
     paint.anti_alias = true;
     pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+}
+
+/// Paints the rounded, translucent bar background inside the top `HEIGHT` strip.
+#[cfg(test)]
+fn paint_background_with_radius(pixmap: &mut Pixmap, bg: Rgba, radius: f32) {
+    paint_background_at(pixmap, 0.0, bg, radius);
 }
 
 #[cfg(test)]
@@ -279,6 +343,66 @@ fn format_battery_text(buf: &mut String, battery: Option<&Battery>) {
 /// (or standalone `[Network]` on desktops without a battery) and `[Clock]` pills.
 /// Only the animated cat sits outside a pill.
 /// Returns the safe horizontal bounds `(min_x, max_x)` available for the center island.
+struct ExtraSideData<'a> {
+    bar_y: f32,
+    weather: Option<(&'a WeatherData, &'a str)>,
+    audio: AudioState,
+    speaker_text: &'a str,
+    mic_text: &'a str,
+    keyboard: Option<&'a KeyboardLayout>,
+    show_temp: bool,
+    temp_text: &'a str,
+    hovered_pill: Option<HoveredPill>,
+    clock_open: bool,
+    audio_open: bool,
+    network_open: bool,
+    power_open: bool,
+    hits: Option<&'a mut PillHits>,
+}
+
+impl Default for ExtraSideData<'_> {
+    fn default() -> Self {
+        Self {
+            bar_y: 0.0,
+            weather: None,
+            audio: AudioState::default(),
+            speaker_text: "",
+            mic_text: "",
+            keyboard: None,
+            show_temp: false,
+            temp_text: "",
+            hovered_pill: None,
+            clock_open: false,
+            audio_open: false,
+            network_open: false,
+            power_open: false,
+            hits: None,
+        }
+    }
+}
+
+fn pill_style(colors: &Colors, hovered: bool, open: bool, default_border: Rgba) -> (Rgba, Rgba) {
+    let border = if open {
+        colors.accent_border()
+    } else if hovered {
+        (255, 255, 255, 62)
+    } else {
+        default_border
+    };
+    let fill = if hovered && !open {
+        (
+            colors.pill.0.saturating_add(10),
+            colors.pill.1.saturating_add(10),
+            colors.pill.2.saturating_add(12),
+            colors.pill.3,
+        )
+    } else {
+        colors.pill
+    };
+    (fill, border)
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn paint_side_pills(
     pixmap: &mut Pixmap,
@@ -298,7 +422,8 @@ fn paint_side_pills(
     colors: &Colors,
     modules: &ModulesConfig,
 ) -> (f32, f32) {
-    paint_side_pills_inner(
+    let mut extra = ExtraSideData::default();
+    paint_side_pills_ext(
         pixmap,
         text,
         clock,
@@ -318,11 +443,60 @@ fn paint_side_pills(
         None,
         false,
         false,
+        &mut extra,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn paint_side_pills_inner(
+    pixmap: &mut Pixmap,
+    text: &mut TextRenderer,
+    clock: &str,
+    cpu_val: &str,
+    ram_val: &str,
+    workspaces_list: &[Workspace],
+    ws_hits: &mut Vec<WsHit>,
+    hovered_ws: Option<i32>,
+    ws_indicator_x: &mut Option<f32>,
+    ws_indicator_target: &mut Option<f32>,
+    network: NetworkStatus,
+    elapsed: f32,
+    battery: Option<&Battery>,
+    battery_text: &str,
+    colors: &Colors,
+    modules: &ModulesConfig,
+    metrics_hit: Option<&mut Option<(f32, f32, f32, f32)>>,
+    metrics_hovered: bool,
+    metrics_expanded: bool,
+) -> (f32, f32) {
+    let mut extra = ExtraSideData::default();
+    paint_side_pills_ext(
+        pixmap,
+        text,
+        clock,
+        cpu_val,
+        ram_val,
+        workspaces_list,
+        ws_hits,
+        hovered_ws,
+        ws_indicator_x,
+        ws_indicator_target,
+        network,
+        elapsed,
+        battery,
+        battery_text,
+        colors,
+        modules,
+        metrics_hit,
+        metrics_hovered,
+        metrics_expanded,
+        &mut extra,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_side_pills_inner(
+fn paint_side_pills_ext(
     pixmap: &mut Pixmap,
     text: &mut TextRenderer,
     clock: &str,
@@ -342,26 +516,42 @@ fn paint_side_pills_inner(
     mut metrics_hit: Option<&mut Option<(f32, f32, f32, f32)>>,
     metrics_hovered: bool,
     metrics_expanded: bool,
+    extra: &mut ExtraSideData<'_>,
 ) -> (f32, f32) {
     let w = pixmap.width() as f32;
     let h = (HEIGHT as f32).min(pixmap.height() as f32);
-    let pill_y = (h - PILL_HEIGHT) * 0.5;
+    let bar_y = extra.bar_y;
+    let pill_y = bar_y + (h - PILL_HEIGHT) * 0.5;
+    let center_y = bar_y + h * 0.5;
     ws_hits.clear();
     if let Some(slot) = metrics_hit.as_deref_mut() {
         *slot = None;
     }
+    if let Some(hits) = extra.hits.as_deref_mut() {
+        *hits = PillHits::default();
+    }
 
-    let baseline = text.centered_baseline(h, METRIC_FONT_SIZE);
+    let baseline = bar_y + text.centered_baseline(h, METRIC_FONT_SIZE);
     let divider_w = 1.0;
-    let mut left_end = if modules.cat { METRICS_PILL_X - PILL_GAP } else { PADDING_X - PILL_GAP };
+    let mut left_end = if modules.cat {
+        METRICS_PILL_X - PILL_GAP
+    } else {
+        PADDING_X - PILL_GAP
+    };
 
-    // ---- Left pill: CPU & RAM together (click to expand details) ----
+    // ---- Left pill: CPU & RAM (plus optional temp) together ----
     if modules.metrics {
         let metrics_x = if modules.cat { METRICS_PILL_X } else { PADDING_X };
         let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
         let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
         let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
         let ram_val_w = text.measure(ram_val, METRIC_FONT_SIZE);
+        let show_temp = extra.show_temp && !extra.temp_text.is_empty();
+        let temp_w = if show_temp {
+            text.measure(extra.temp_text, METRIC_FONT_SIZE)
+        } else {
+            0.0
+        };
 
         let metrics_pill_w = PILL_PAD_X * 2.0
             + cpu_label_w
@@ -371,25 +561,19 @@ fn paint_side_pills_inner(
             + divider_w
             + ram_label_w
             + LABEL_VALUE_GAP
-            + ram_val_w;
+            + ram_val_w
+            + if show_temp {
+                DIVIDER_GAP * 2.0 + divider_w + temp_w
+            } else {
+                0.0
+            };
 
-        let metrics_border = if metrics_expanded {
-            colors.accent_border()
-        } else if metrics_hovered {
-            (255, 255, 255, 62)
-        } else {
-            PILL_BORDER
-        };
-        let metrics_fill = if metrics_hovered && !metrics_expanded {
-            (
-                colors.pill.0.saturating_add(10),
-                colors.pill.1.saturating_add(10),
-                colors.pill.2.saturating_add(12),
-                colors.pill.3,
-            )
-        } else {
-            colors.pill
-        };
+        let (metrics_fill, metrics_border) = pill_style(
+            colors,
+            metrics_hovered || extra.hovered_pill == Some(HoveredPill::Metrics),
+            metrics_expanded,
+            PILL_BORDER,
+        );
         draw_pill(
             pixmap,
             metrics_x,
@@ -401,6 +585,9 @@ fn paint_side_pills_inner(
         );
         if let Some(slot) = metrics_hit.as_deref_mut() {
             *slot = Some((metrics_x, pill_y, metrics_pill_w, PILL_HEIGHT));
+        }
+        if let Some(hits) = extra.hits.as_deref_mut() {
+            hits.metrics = Some((metrics_x, pill_y, metrics_pill_w, PILL_HEIGHT));
         }
 
         let cpu_label_x = metrics_x + PILL_PAD_X;
@@ -422,6 +609,27 @@ fn paint_side_pills_inner(
         );
         text.draw_baseline(pixmap, "RAM", ram_label_x, baseline, METRIC_FONT_SIZE, colors.accent);
         text.draw_baseline(pixmap, ram_val, ram_val_x, baseline, METRIC_FONT_SIZE, colors.text);
+
+        if show_temp {
+            let div2_x = ram_val_x + ram_val_w + DIVIDER_GAP;
+            fill_rect_rounded(
+                pixmap,
+                div2_x,
+                pill_y + 6.5,
+                divider_w,
+                PILL_HEIGHT - 13.0,
+                0.5,
+                DIVIDER_COLOR,
+            );
+            text.draw_baseline(
+                pixmap,
+                extra.temp_text,
+                div2_x + divider_w + DIVIDER_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                colors.muted,
+            );
+        }
 
         left_end = metrics_x + metrics_pill_w;
     }
@@ -453,7 +661,7 @@ fn paint_side_pills_inner(
             }
         }
 
-        // Sliding gold active workspace pill.
+        // Sliding accent active workspace pill.
         if let Some(target_x) = *ws_indicator_target {
             let draw_x = *ws_indicator_x.get_or_insert(target_x);
             let clamped_x = draw_x.clamp(
@@ -473,7 +681,7 @@ fn paint_side_pills_inner(
             *ws_indicator_x = None;
         }
 
-        let ws_base = text.centered_baseline(h, WS_FONT_SIZE);
+        let ws_base = bar_y + text.centered_baseline(h, WS_FONT_SIZE);
         let active_text_color = colors.contrast_on_accent();
         let mut id_buf = [0u8; 12];
         for (i, ws) in workspaces_list.iter().enumerate() {
@@ -496,30 +704,91 @@ fn paint_side_pills_inner(
         *ws_indicator_x = None;
     }
 
-    // ---- Right pill: Clock (flush-right) ----
+    // ---- Optional Weather pill (auto-hides while offline) ----
+    if modules.weather {
+        if let Some((wdata, wtext)) = extra.weather {
+            let icon_w = WEATHER_ICON_WIDTH * WEATHER_ICON_SCALE;
+            let tw = text.measure(wtext, METRIC_FONT_SIZE);
+            let wp_w = PILL_PAD_X * 2.0 + icon_w + WEATHER_TEXT_GAP + tw;
+            let wp_x = left_end + PILL_GAP;
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Weather),
+                false,
+                PILL_BORDER,
+            );
+            draw_pill(pixmap, wp_x, pill_y, wp_w, PILL_HEIGHT, fill, border);
+            let drawn = draw_weather_icon(
+                pixmap,
+                wdata.condition,
+                wp_x + PILL_PAD_X,
+                center_y,
+                WEATHER_ICON_SCALE,
+                colors,
+            );
+            text.draw_baseline(
+                pixmap,
+                wtext,
+                wp_x + PILL_PAD_X + drawn + WEATHER_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                colors.text,
+            );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                hits.weather = Some(HitRect::new(wp_x, pill_y, wp_w, PILL_HEIGHT));
+            }
+            left_end = wp_x + wp_w;
+        }
+    }
+
+    // ---- Far-right: optional Power circular pill ----
     let mut right_cursor = w - PADDING_X;
+    if modules.power {
+        let p_w = PILL_HEIGHT;
+        let p_x = right_cursor - p_w;
+        let hovered = extra.hovered_pill == Some(HoveredPill::Power);
+        let default_border = if extra.power_open {
+            colors.danger_border()
+        } else {
+            PILL_BORDER
+        };
+        let (fill, border) = pill_style(colors, hovered, extra.power_open, default_border);
+        draw_pill(pixmap, p_x, pill_y, p_w, PILL_HEIGHT, fill, border);
+        let icon_col = if hovered || extra.power_open {
+            colors.danger
+        } else {
+            colors.muted
+        };
+        draw_power_icon(pixmap, p_x + p_w * 0.5, center_y, POWER_ICON_SCALE, icon_col);
+        if let Some(hits) = extra.hits.as_deref_mut() {
+            hits.power = Some(HitRect::new(p_x, pill_y, p_w, PILL_HEIGHT));
+        }
+        right_cursor = p_x - PILL_GAP;
+    }
+
+    // ---- Right pill: Clock (click for calendar card) ----
     if modules.clock {
         let clock_w = text.measure(clock, CLOCK_FONT_SIZE);
         let clock_pill_w = clock_w + PILL_PAD_X * 2.0;
         let clock_pill_x = right_cursor - clock_pill_w;
-
-        draw_pill(
-            pixmap,
-            clock_pill_x,
-            pill_y,
-            clock_pill_w,
-            PILL_HEIGHT,
-            colors.pill,
+        let (fill, border) = pill_style(
+            colors,
+            extra.hovered_pill == Some(HoveredPill::Clock),
+            extra.clock_open,
             PILL_BORDER,
         );
-        text.draw_centered_y(
+        draw_pill(pixmap, clock_pill_x, pill_y, clock_pill_w, PILL_HEIGHT, fill, border);
+        text.draw_baseline(
             pixmap,
             clock,
             clock_pill_x + PILL_PAD_X,
-            h,
+            bar_y + text.centered_baseline(h, CLOCK_FONT_SIZE),
             CLOCK_FONT_SIZE,
             colors.text,
         );
+        if let Some(hits) = extra.hits.as_deref_mut() {
+            hits.clock = Some(HitRect::new(clock_pill_x, pill_y, clock_pill_w, PILL_HEIGHT));
+        }
         right_cursor = clock_pill_x - PILL_GAP;
     }
 
@@ -528,19 +797,24 @@ fn paint_side_pills_inner(
     let net_alert = matches!(network.kind, NetworkKind::Offline) || network.limited;
     let shown_battery = if modules.battery { battery } else { None };
 
-    let right_start = match (modules.network, shown_battery) {
+    let status_left = match (modules.network, shown_battery) {
         (true, Some(bat)) => {
             let pct_num = bat.percent.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
             let charging = bat.state == "Charging";
             let low = pct_num <= 15.0 && !charging;
-
-            let border = if low || net_alert {
+            let base_border = if low || net_alert {
                 colors.danger_border()
             } else if charging {
                 colors.accent_border()
             } else {
                 PILL_BORDER
             };
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Network),
+                extra.network_open,
+                base_border,
+            );
             let label_color = if low { colors.danger } else { colors.text };
 
             let bat_icon_w = 26.0 * BATTERY_ICON_SCALE;
@@ -554,15 +828,7 @@ fn paint_side_pills_inner(
                 + bat_text_w;
             let status_pill_x = right_cursor - status_pill_w;
 
-            draw_pill(
-                pixmap,
-                status_pill_x,
-                pill_y,
-                status_pill_w,
-                PILL_HEIGHT,
-                colors.pill,
-                border,
-            );
+            draw_pill(pixmap, status_pill_x, pill_y, status_pill_w, PILL_HEIGHT, fill, border);
 
             let net_x = status_pill_x + PILL_PAD_X;
             let drawn_net_w = draw_network_colored(
@@ -570,7 +836,7 @@ fn paint_side_pills_inner(
                 network,
                 elapsed,
                 net_x,
-                h * 0.5,
+                center_y,
                 NETWORK_ICON_SCALE,
                 colors,
             );
@@ -584,6 +850,14 @@ fn paint_side_pills_inner(
                 0.5,
                 DIVIDER_COLOR,
             );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                hits.network = Some(HitRect::new(
+                    status_pill_x,
+                    pill_y,
+                    sep_x - status_pill_x + DIVIDER_GAP * 0.5,
+                    PILL_HEIGHT,
+                ));
+            }
 
             let bat_x = sep_x + divider_w + DIVIDER_GAP;
             let drawn_bat_w = draw_battery_colored(
@@ -591,7 +865,7 @@ fn paint_side_pills_inner(
                 &bat.percent,
                 &bat.state,
                 bat_x,
-                h * 0.5,
+                center_y,
                 BATTERY_ICON_SCALE,
                 colors.accent_rgb(),
                 colors.danger_rgb(),
@@ -608,24 +882,33 @@ fn paint_side_pills_inner(
             status_pill_x
         }
         (true, None) => {
-            let border = if net_alert {
+            let base_border = if net_alert {
                 colors.danger_border()
             } else {
                 PILL_BORDER
             };
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Network),
+                extra.network_open,
+                base_border,
+            );
             let net_pill_w = PILL_PAD_X * 2.0 + net_icon_w;
             let net_pill_x = right_cursor - net_pill_w;
 
-            draw_pill(pixmap, net_pill_x, pill_y, net_pill_w, PILL_HEIGHT, colors.pill, border);
+            draw_pill(pixmap, net_pill_x, pill_y, net_pill_w, PILL_HEIGHT, fill, border);
             draw_network_colored(
                 pixmap,
                 network,
                 elapsed,
                 net_pill_x + PILL_PAD_X,
-                h * 0.5,
+                center_y,
                 NETWORK_ICON_SCALE,
                 colors,
             );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                hits.network = Some(HitRect::new(net_pill_x, pill_y, net_pill_w, PILL_HEIGHT));
+            }
 
             net_pill_x
         }
@@ -652,7 +935,7 @@ fn paint_side_pills_inner(
                 &bat.percent,
                 &bat.state,
                 bat_pill_x + PILL_PAD_X,
-                h * 0.5,
+                center_y,
                 BATTERY_ICON_SCALE,
                 colors.accent_rgb(),
                 colors.danger_rgb(),
@@ -670,6 +953,202 @@ fn paint_side_pills_inner(
         (false, None) => right_cursor + PILL_GAP,
     };
 
+    right_cursor = status_left - PILL_GAP;
+
+    // ---- Optional Keyboard layout pill (Hyprland IPC) ----
+    if modules.keyboard {
+        if let Some(kb) = extra.keyboard {
+            let icon_w = KEYBOARD_ICON_WIDTH * KBD_ICON_SCALE;
+            let code_w = text.measure(&kb.code, METRIC_FONT_SIZE);
+            let kb_w = PILL_PAD_X * 2.0 + icon_w + KBD_TEXT_GAP + code_w;
+            let kb_x = right_cursor - kb_w;
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Keyboard),
+                false,
+                PILL_BORDER,
+            );
+            draw_pill(pixmap, kb_x, pill_y, kb_w, PILL_HEIGHT, fill, border);
+            let drawn = draw_keyboard_icon(
+                pixmap,
+                kb_x + PILL_PAD_X,
+                center_y,
+                KBD_ICON_SCALE,
+                colors.accent,
+            );
+            text.draw_baseline(
+                pixmap,
+                &kb.code,
+                kb_x + PILL_PAD_X + drawn + KBD_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                colors.text,
+            );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                hits.keyboard = Some(HitRect::new(kb_x, pill_y, kb_w, PILL_HEIGHT));
+            }
+            right_cursor = kb_x - PILL_GAP;
+        }
+    }
+
+    // ---- Optional Audio / Microphone pill ----
+    let show_mic = modules.mic && extra.audio.source.available;
+    let show_sink = modules.audio && extra.audio.sink.available;
+    let right_start = match (show_mic, show_sink) {
+        (true, true) => {
+            let mic_iw = MIC_ICON_W * AUDIO_ICON_SCALE;
+            let mic_tw = text.measure(extra.mic_text, METRIC_FONT_SIZE);
+            let spk_iw = SPEAKER_ICON_W * AUDIO_ICON_SCALE;
+            let spk_tw = text.measure(extra.speaker_text, METRIC_FONT_SIZE);
+            let pill_w = PILL_PAD_X * 2.0
+                + mic_iw
+                + AUDIO_TEXT_GAP
+                + mic_tw
+                + DIVIDER_GAP * 2.0
+                + divider_w
+                + spk_iw
+                + AUDIO_TEXT_GAP
+                + spk_tw;
+            let pill_x = right_cursor - pill_w;
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Audio),
+                extra.audio_open,
+                PILL_BORDER,
+            );
+            draw_pill(pixmap, pill_x, pill_y, pill_w, PILL_HEIGHT, fill, border);
+
+            let mx = pill_x + PILL_PAD_X;
+            let dm = draw_mic_icon(pixmap, extra.audio.source, mx, center_y, AUDIO_ICON_SCALE, colors);
+            let mic_color = if extra.audio.source.muted {
+                colors.muted
+            } else {
+                colors.text
+            };
+            text.draw_baseline(
+                pixmap,
+                extra.mic_text,
+                mx + dm + AUDIO_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                mic_color,
+            );
+
+            let sep_x = mx + dm + AUDIO_TEXT_GAP + mic_tw + DIVIDER_GAP;
+            fill_rect_rounded(
+                pixmap,
+                sep_x,
+                pill_y + 6.5,
+                divider_w,
+                PILL_HEIGHT - 13.0,
+                0.5,
+                DIVIDER_COLOR,
+            );
+
+            let sx = sep_x + divider_w + DIVIDER_GAP;
+            let ds = draw_speaker_icon(pixmap, extra.audio.sink, sx, center_y, AUDIO_ICON_SCALE, colors);
+            let spk_color = if extra.audio.sink.muted {
+                colors.muted
+            } else {
+                colors.text
+            };
+            text.draw_baseline(
+                pixmap,
+                extra.speaker_text,
+                sx + ds + AUDIO_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                spk_color,
+            );
+
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                hits.audio_pill = Some(HitRect::new(pill_x, pill_y, pill_w, PILL_HEIGHT));
+                hits.mic = Some(HitRect::new(pill_x, pill_y, sep_x - pill_x, PILL_HEIGHT));
+                hits.speaker = Some(HitRect::new(sep_x, pill_y, pill_x + pill_w - sep_x, PILL_HEIGHT));
+            }
+            pill_x
+        }
+        (true, false) => {
+            let mic_iw = MIC_ICON_W * AUDIO_ICON_SCALE;
+            let mic_tw = text.measure(extra.mic_text, METRIC_FONT_SIZE);
+            let pill_w = PILL_PAD_X * 2.0 + mic_iw + AUDIO_TEXT_GAP + mic_tw;
+            let pill_x = right_cursor - pill_w;
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Audio),
+                extra.audio_open,
+                PILL_BORDER,
+            );
+            draw_pill(pixmap, pill_x, pill_y, pill_w, PILL_HEIGHT, fill, border);
+            let dm = draw_mic_icon(
+                pixmap,
+                extra.audio.source,
+                pill_x + PILL_PAD_X,
+                center_y,
+                AUDIO_ICON_SCALE,
+                colors,
+            );
+            text.draw_baseline(
+                pixmap,
+                extra.mic_text,
+                pill_x + PILL_PAD_X + dm + AUDIO_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                if extra.audio.source.muted {
+                    colors.muted
+                } else {
+                    colors.text
+                },
+            );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                let r = HitRect::new(pill_x, pill_y, pill_w, PILL_HEIGHT);
+                hits.audio_pill = Some(r);
+                hits.mic = Some(r);
+            }
+            pill_x
+        }
+        (false, true) => {
+            let spk_iw = SPEAKER_ICON_W * AUDIO_ICON_SCALE;
+            let spk_tw = text.measure(extra.speaker_text, METRIC_FONT_SIZE);
+            let pill_w = PILL_PAD_X * 2.0 + spk_iw + AUDIO_TEXT_GAP + spk_tw;
+            let pill_x = right_cursor - pill_w;
+            let (fill, border) = pill_style(
+                colors,
+                extra.hovered_pill == Some(HoveredPill::Audio),
+                extra.audio_open,
+                PILL_BORDER,
+            );
+            draw_pill(pixmap, pill_x, pill_y, pill_w, PILL_HEIGHT, fill, border);
+            let ds = draw_speaker_icon(
+                pixmap,
+                extra.audio.sink,
+                pill_x + PILL_PAD_X,
+                center_y,
+                AUDIO_ICON_SCALE,
+                colors,
+            );
+            text.draw_baseline(
+                pixmap,
+                extra.speaker_text,
+                pill_x + PILL_PAD_X + ds + AUDIO_TEXT_GAP,
+                baseline,
+                METRIC_FONT_SIZE,
+                if extra.audio.sink.muted {
+                    colors.muted
+                } else {
+                    colors.text
+                },
+            );
+            if let Some(hits) = extra.hits.as_deref_mut() {
+                let r = HitRect::new(pill_x, pill_y, pill_w, PILL_HEIGHT);
+                hits.audio_pill = Some(r);
+                hits.speaker = Some(r);
+            }
+            pill_x
+        }
+        (false, false) => right_cursor + PILL_GAP,
+    };
+
     (left_end + ISLAND_MARGIN_X, right_start - ISLAND_MARGIN_X)
 }
 
@@ -682,6 +1161,14 @@ fn frame_interval(state: &State) -> Duration {
 }
 
 impl Bar {
+    fn is_bottom(&self) -> bool {
+        self.config.bar.position == BarPosition::Bottom
+    }
+
+    fn pt_br(&self) -> bool {
+        use_pt_br(self.config.clock.locale)
+    }
+
     fn ws_is_animating(&self) -> bool {
         matches!(
             (self.ws_indicator_x, self.ws_indicator_target),
@@ -693,11 +1180,34 @@ impl Bar {
         if self.island.is_animating()
             || self.ws_is_animating()
             || (self.config.modules.metrics && self.metrics_panel.is_animating())
+            || (self.config.modules.clock && self.clock_panel.is_animating())
+            || ((self.config.modules.audio || self.config.modules.mic)
+                && self.audio_panel.is_animating())
+            || (self.config.modules.network && self.network_panel.is_animating())
+            || (self.config.modules.power && self.power_panel.is_animating())
             || (self.config.modules.cat && self.cat_anim.is_transitioning())
         {
             ANIM_FRAME_INTERVAL
         } else {
             frame_interval(&self.cat_state)
+        }
+    }
+
+    fn close_other_panels(&mut self, keep: Option<HoveredPill>) {
+        if keep != Some(HoveredPill::Metrics) {
+            self.metrics_panel.close();
+        }
+        if keep != Some(HoveredPill::Clock) {
+            self.clock_panel.close();
+        }
+        if keep != Some(HoveredPill::Audio) {
+            self.audio_panel.close();
+        }
+        if keep != Some(HoveredPill::Network) {
+            self.network_panel.close();
+        }
+        if keep != Some(HoveredPill::Power) {
+            self.power_panel.close();
         }
     }
 
@@ -712,7 +1222,35 @@ impl Bar {
         } else {
             HEIGHT
         };
-        let needed = island_h.max(metrics_h);
+        let clock_h = if self.config.modules.clock {
+            (HEIGHT as f32 + self.clock_panel.required_extra_height()).ceil() as u32
+        } else {
+            HEIGHT
+        };
+        let show_mic = self.config.modules.mic && self.audio_state.source.available;
+        let show_sink = self.config.modules.audio && self.audio_state.sink.available;
+        let audio_h = if show_mic || show_sink {
+            (HEIGHT as f32 + self.audio_panel.required_extra_height(show_sink, show_mic)).ceil()
+                as u32
+        } else {
+            HEIGHT
+        };
+        let net_h = if self.config.modules.network {
+            (HEIGHT as f32 + self.network_panel.required_extra_height()).ceil() as u32
+        } else {
+            HEIGHT
+        };
+        let power_h = if self.config.modules.power {
+            (HEIGHT as f32 + self.power_panel.required_extra_height()).ceil() as u32
+        } else {
+            HEIGHT
+        };
+        let needed = island_h
+            .max(metrics_h)
+            .max(clock_h)
+            .max(audio_h)
+            .max(net_h)
+            .max(power_h);
         if needed != self.requested_height {
             self.requested_height = needed;
             self.layer.set_size(0, needed);
@@ -720,8 +1258,27 @@ impl Bar {
         }
     }
 
+    fn apply_layer_anchor_and_margin(&self, cfg: &Config) {
+        let m_edge = cfg.bar.margin_top;
+        let m_side = cfg.bar.margin_sides;
+        match cfg.bar.position {
+            BarPosition::Top => {
+                self.layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+                self.layer.set_margin(m_edge, m_side, 0, m_side);
+            }
+            BarPosition::Bottom => {
+                self.layer
+                    .set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                self.layer.set_margin(0, m_side, m_edge, m_side);
+            }
+        }
+        self.layer.set_exclusive_zone(HEIGHT as i32 + m_edge);
+        self.layer.commit();
+    }
+
     fn apply_config(&mut self, cfg: Config) {
-        let geom_changed = cfg.bar.margin_top != self.config.bar.margin_top
+        let geom_changed = cfg.bar.position != self.config.bar.position
+            || cfg.bar.margin_top != self.config.bar.margin_top
             || cfg.bar.margin_sides != self.config.bar.margin_sides;
         self.config = cfg;
         self.colors = cfg.colors;
@@ -729,18 +1286,38 @@ impl Bar {
         self.island.set_config(cfg.island, cfg.animations);
         self.metrics_panel.set_colors(cfg.colors);
         self.metrics_panel.set_animations(cfg.animations);
+        self.clock_panel.set_colors(cfg.colors);
+        self.clock_panel.set_animations(cfg.animations);
+        self.audio_panel.set_colors(cfg.colors);
+        self.audio_panel.set_animations(cfg.animations);
+        self.network_panel.set_colors(cfg.colors);
+        self.network_panel.set_animations(cfg.animations);
+        self.power_panel.set_colors(cfg.colors);
+        self.power_panel.set_animations(cfg.animations);
         if !cfg.modules.metrics {
             self.metrics_panel.close();
+        }
+        if !cfg.modules.clock {
+            self.clock_panel.close();
+        }
+        if !cfg.modules.audio && !cfg.modules.mic {
+            self.audio_panel.close();
+        }
+        if !cfg.modules.network {
+            self.network_panel.close();
+        }
+        if !cfg.modules.power {
+            self.power_panel.close();
         }
         if !cfg.animations.enabled || !cfg.modules.cat {
             self.cat_anim.snap();
         }
+        self.refresh_clock_text();
+        if let Some(w) = self.weather_loader.current() {
+            w.write_temp(cfg.weather.unit, &mut self.weather_text);
+        }
         if geom_changed {
-            self.layer
-                .set_margin(cfg.bar.margin_top, cfg.bar.margin_sides, 0, cfg.bar.margin_sides);
-            self.layer
-                .set_exclusive_zone(HEIGHT as i32 + cfg.bar.margin_top);
-            self.layer.commit();
+            self.apply_layer_anchor_and_margin(&cfg);
         }
         self.sync_surface_height();
     }
@@ -748,6 +1325,10 @@ impl Bar {
     fn advance_animations(&mut self, dt_secs: f32) {
         self.island.advance(dt_secs);
         self.metrics_panel.advance(dt_secs);
+        self.clock_panel.advance(dt_secs);
+        self.audio_panel.advance(dt_secs);
+        self.network_panel.advance(dt_secs);
+        self.power_panel.advance(dt_secs);
         self.cat_anim.advance(dt_secs, self.config.animations);
         if let (Some(curr), Some(target)) = (self.ws_indicator_x, self.ws_indicator_target) {
             if !self.config.animations.enabled {
@@ -766,18 +1347,51 @@ impl Bar {
         self.sync_surface_height();
     }
 
+    fn format_temp_text(&mut self) {
+        self.temp_text.clear();
+        if let Some(temp) = self.metrics_panel.cpu_details_mut().temp_c {
+            let _ = write!(self.temp_text, "{}°C", temp.round() as i32);
+        }
+    }
+
+    fn refresh_clock_text(&mut self) {
+        write_clock_time_fmt(&mut self.clock_text, self.config.clock.show_seconds);
+        if self.config.clock.show_date {
+            let mut date_buf = String::with_capacity(12);
+            write_date_short(
+                chrono::Local::now().date_naive(),
+                self.pt_br(),
+                &mut date_buf,
+            );
+            self.clock_text.push_str(" · ");
+            self.clock_text.push_str(&date_buf);
+        }
+    }
+
+    fn refresh_audio(&mut self) {
+        if (self.config.modules.audio || self.config.modules.mic) && self.audio_ctrl.is_available()
+        {
+            self.audio_state = self.audio_ctrl.poll();
+            format_audio_text(&mut self.speaker_text, self.audio_state.sink.volume);
+            format_audio_text(&mut self.mic_text, self.audio_state.source.volume);
+        }
+    }
+
     fn sample_detailed_metrics(&mut self) -> f32 {
         let usage = self.cpu.sample_details(self.metrics_panel.cpu_details_mut());
         self.metrics_panel.push_cpu_sample(usage);
+        self.format_temp_text();
         let ram = ram_details();
         format_percent(&mut self.ram_text, ram.percent());
         self.metrics_panel.set_ram_details(ram);
         usage
     }
 
-    /// Refreshes CPU, RAM, battery, clock, cat state, and center island (once per second).
+    /// Refreshes CPU, RAM, battery, clock, cat state, audio, weather, and center island (once per second).
     fn sample_metrics(&mut self) {
-        let usage = if self.config.modules.metrics && self.metrics_panel.is_visible() {
+        let need_details = self.config.modules.metrics
+            && (self.metrics_panel.is_visible() || self.config.metrics.show_temp);
+        let usage = if need_details {
             self.sample_detailed_metrics()
         } else {
             let usage = self.cpu.sample();
@@ -791,25 +1405,51 @@ impl Bar {
         format_percent(&mut self.cpu_text, usage);
         self.battery = battery_info();
         format_battery_text(&mut self.battery_text, self.battery.as_ref());
-        self.network = network_info();
+        if self.config.modules.network && self.network_panel.is_visible() {
+            let details = network_details();
+            self.network = details.status;
+            self.network_panel.update_details(details);
+        } else {
+            self.network = network_info();
+        }
+        self.refresh_audio();
+        if self.config.modules.keyboard {
+            self.keyboard = keyboard::active_layout();
+        }
+        if self.weather_loader.poll(
+            self.config.modules.weather,
+            self.config.weather.location.as_str(),
+            self.config.weather.refresh_minutes,
+        ) {
+            if let Some(w) = self.weather_loader.current() {
+                w.write_temp(self.config.weather.unit, &mut self.weather_text);
+            }
+        }
         if let Some(cfg) = self.config_watcher.reload_if_changed() {
             self.apply_config(cfg);
         }
-        write_clock_time(&mut self.clock_text);
+        self.refresh_clock_text();
         if self.config.modules.island {
             self.island.refresh();
         }
     }
 
-    /// Refreshes Hyprland workspaces (polled every 250 ms for snappy feedback).
+    /// Refreshes Hyprland workspaces (and keyboard layout) every 250 ms for snappy feedback.
     fn poll_workspaces(&mut self) -> bool {
+        let mut changed = false;
         let next = workspaces::workspaces();
         if next != self.workspaces {
             self.workspaces = next;
-            true
-        } else {
-            false
+            changed = true;
         }
+        if self.config.modules.keyboard {
+            let next_kb = keyboard::active_layout();
+            if next_kb != self.keyboard {
+                self.keyboard = next_kb;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn hit_test_workspace(&self, x: f32, y: f32) -> Option<i32> {
@@ -819,6 +1459,47 @@ impl Bar {
     fn hit_test_metrics(&self, x: f32, y: f32) -> bool {
         self.metrics_hit
             .is_some_and(|(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+    }
+
+    fn hit_test_pill(&self, x: f32, y: f32) -> Option<HoveredPill> {
+        if self.hit_test_metrics(x, y) {
+            return Some(HoveredPill::Metrics);
+        }
+        if self.hits.weather.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Weather);
+        }
+        if self.hits.audio_pill.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Audio);
+        }
+        if self.hits.keyboard.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Keyboard);
+        }
+        if self.hits.network.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Network);
+        }
+        if self.hits.clock.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Clock);
+        }
+        if self.hits.power.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Power);
+        }
+        None
+    }
+
+    fn any_panel_contains(&self, x: f32, y: f32) -> bool {
+        self.metrics_panel.contains(x, y)
+            || self.clock_panel.contains(x, y)
+            || self.audio_panel.contains(x, y)
+            || self.network_panel.contains(x, y)
+            || self.power_panel.contains(x, y)
+    }
+
+    fn any_panel_open(&self) -> bool {
+        self.metrics_panel.is_open()
+            || self.clock_panel.is_open()
+            || self.audio_panel.is_open()
+            || self.network_panel.is_open()
+            || self.power_panel.is_open()
     }
 
     /// Ensures the reusable `Pixmap` matches `(width, height)` and clears it.
@@ -842,25 +1523,52 @@ impl Bar {
             return;
         }
         let elapsed = self.start.elapsed().as_secs_f32();
+        let bottom = self.is_bottom();
+        let pt_br = self.pt_br();
+        let bar_y = if bottom {
+            (h as f32 - HEIGHT as f32).max(0.0)
+        } else {
+            0.0
+        };
         if self.ensure_pixmap().is_none() {
             return;
         }
         let Some(pixmap) = self.pixmap.as_mut() else {
             return;
         };
-        paint_background_with_radius(pixmap, self.colors.background, self.config.bar.radius as f32);
+        paint_background_at(pixmap, bar_y, self.colors.background, self.config.bar.radius as f32);
         if self.config.modules.cat {
             draw_cat_animated(
                 pixmap,
                 &self.cat_anim,
                 elapsed,
                 CAT_X,
-                CAT_BASE_Y,
+                CAT_BASE_Y + bar_y,
                 CAT_SCALE,
                 self.colors.accent_rgb(),
             );
         }
-        let (island_min_x, island_max_x) = paint_side_pills_inner(
+        let weather_pair = self
+            .weather_loader
+            .current()
+            .map(|data| (data, self.weather_text.as_str()));
+        let mut extra = ExtraSideData {
+            bar_y,
+            weather: weather_pair,
+            audio: self.audio_state,
+            speaker_text: &self.speaker_text,
+            mic_text: &self.mic_text,
+            keyboard: self.keyboard.as_ref(),
+            show_temp: self.config.metrics.show_temp,
+            temp_text: &self.temp_text,
+            hovered_pill: self.hovered_pill,
+            clock_open: self.clock_panel.is_open(),
+            audio_open: self.audio_panel.is_open(),
+            network_open: self.network_panel.is_open(),
+            power_open: self.power_panel.is_open(),
+            hits: Some(&mut self.hits),
+        };
+        let (island_min_x, island_max_x) = paint_side_pills_ext(
             pixmap,
             &mut self.text,
             &self.clock_text,
@@ -880,15 +1588,18 @@ impl Bar {
             Some(&mut self.metrics_hit),
             self.metrics_hovered,
             self.metrics_panel.is_open(),
+            &mut extra,
         );
         if self.config.modules.island {
-            self.island.draw(
+            self.island.draw_at(
                 pixmap,
                 &mut self.text,
                 w as f32,
+                bar_y,
                 HEIGHT as f32,
                 island_min_x,
                 island_max_x,
+                bottom,
             );
         }
         if self.config.modules.metrics {
@@ -896,7 +1607,47 @@ impl Bar {
                 self.metrics_panel.set_anchor_x(mx);
             }
             self.metrics_panel
-                .draw(pixmap, &mut self.text, w as f32, HEIGHT as f32);
+                .draw_at(pixmap, &mut self.text, w as f32, bar_y, HEIGHT as f32, bottom);
+        }
+        if self.config.modules.clock {
+            if let Some(r) = self.hits.clock {
+                self.clock_panel.set_anchor_right_x(r.x + r.w);
+            }
+            self.clock_panel
+                .draw(pixmap, &mut self.text, w as f32, bar_y, HEIGHT as f32, bottom, pt_br);
+        }
+        let show_mic = self.config.modules.mic && self.audio_state.source.available;
+        let show_sink = self.config.modules.audio && self.audio_state.sink.available;
+        if show_mic || show_sink {
+            if let Some(r) = self.hits.audio_pill {
+                self.audio_panel.set_anchor_right_x(r.x + r.w);
+            }
+            self.audio_panel.draw(
+                pixmap,
+                &mut self.text,
+                self.audio_state,
+                show_sink,
+                show_mic,
+                w as f32,
+                bar_y,
+                HEIGHT as f32,
+                bottom,
+                pt_br,
+            );
+        }
+        if self.config.modules.network {
+            if let Some(r) = self.hits.network {
+                self.network_panel.set_anchor_right_x(r.x + r.w);
+            }
+            self.network_panel
+                .draw(pixmap, &mut self.text, w as f32, bar_y, HEIGHT as f32, bottom, pt_br);
+        }
+        if self.config.modules.power {
+            if let Some(r) = self.hits.power {
+                self.power_panel.set_anchor_right_x(r.x + r.w);
+            }
+            self.power_panel
+                .draw(pixmap, &mut self.text, w as f32, bar_y, HEIGHT as f32, bottom, pt_br);
         }
 
         let stride = w as i32 * 4;
@@ -918,23 +1669,43 @@ impl Bar {
         // Keep transparent areas beside expanded cards click-through to windows below.
         if h > HEIGHT {
             if let Ok(region) = Region::new(&self.compositor) {
-                region.add(0, 0, w as i32, HEIGHT as i32);
+                region.add(0, bar_y.floor() as i32, w as i32, HEIGHT as i32);
+                let add_rect = |rect: (f32, f32, f32, f32, f32)| {
+                    let (rx, ry, rw, rh, _) = rect;
+                    let ix = (rx.floor() as i32 - 2).max(0);
+                    let iy = ry.floor() as i32.max(0);
+                    let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
+                    let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
+                    region.add(ix, iy, iw, ih);
+                };
                 if self.config.modules.island {
-                    if let Some((rx, ry, rw, rh, _)) = self.island.expanded_rect() {
-                        let ix = (rx.floor() as i32 - 2).max(0);
-                        let iy = ry.floor() as i32;
-                        let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
-                        let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
-                        region.add(ix, iy, iw, ih);
+                    if let Some(r) = self.island.expanded_rect() {
+                        add_rect(r);
                     }
                 }
                 if self.config.modules.metrics {
-                    if let Some((rx, ry, rw, rh, _)) = self.metrics_panel.expanded_rect() {
-                        let ix = (rx.floor() as i32 - 2).max(0);
-                        let iy = ry.floor() as i32;
-                        let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
-                        let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
-                        region.add(ix, iy, iw, ih);
+                    if let Some(r) = self.metrics_panel.expanded_rect() {
+                        add_rect(r);
+                    }
+                }
+                if self.config.modules.clock {
+                    if let Some(r) = self.clock_panel.expanded_rect() {
+                        add_rect(r);
+                    }
+                }
+                if show_mic || show_sink {
+                    if let Some(r) = self.audio_panel.expanded_rect() {
+                        add_rect(r);
+                    }
+                }
+                if self.config.modules.network {
+                    if let Some(r) = self.network_panel.expanded_rect() {
+                        add_rect(r);
+                    }
+                }
+                if self.config.modules.power {
+                    if let Some(r) = self.power_panel.expanded_rect() {
+                        add_rect(r);
                     }
                 }
                 surface.set_input_region(Some(region.wl_region()));
@@ -993,6 +1764,12 @@ impl Bar {
     }
 }
 
+/// Formats an audio volume percentage (`0..=150`) into `buf` without allocating.
+fn format_audio_text(buf: &mut String, pct: u8) {
+    buf.clear();
+    let _ = write!(buf, "{pct}%");
+}
+
 /// Interface entry point: creates the window and runs the event loop.
 pub fn run() -> Result<(), String> {
     let text = TextRenderer::new()?;
@@ -1027,17 +1804,47 @@ pub fn run() -> Result<(), String> {
     let mut metrics_panel = MetricsPanel::new();
     metrics_panel.set_colors(colors);
     metrics_panel.set_animations(config.animations);
+    let mut clock_panel = ClockPanel::new();
+    clock_panel.set_colors(colors);
+    clock_panel.set_animations(config.animations);
+    let mut audio_panel = AudioPanel::new();
+    audio_panel.set_colors(colors);
+    audio_panel.set_animations(config.animations);
+    let mut network_panel = NetworkPanel::new();
+    network_panel.set_colors(colors);
+    network_panel.set_animations(config.animations);
+    let mut power_panel = PowerPanel::new();
+    power_panel.set_colors(colors);
+    power_panel.set_animations(config.animations);
+
     let initial_height = if config.modules.island {
         island.required_surface_height(HEIGHT)
     } else {
         HEIGHT
     };
 
-    // Stuck to the top and stretched across; width 0 = "use the screen's".
-    layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+    // Stretch across the anchored top or bottom edge; width 0 = "use the screen's".
+    match config.bar.position {
+        BarPosition::Top => {
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_margin(
+                config.bar.margin_top,
+                config.bar.margin_sides,
+                0,
+                config.bar.margin_sides,
+            );
+        }
+        BarPosition::Bottom => {
+            layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_margin(
+                0,
+                config.bar.margin_sides,
+                config.bar.margin_top,
+                config.bar.margin_sides,
+            );
+        }
+    }
     layer.set_size(0, initial_height);
-    // Margin order: top, right, bottom, left.
-    layer.set_margin(config.bar.margin_top, config.bar.margin_sides, 0, config.bar.margin_sides);
     // Reserve space for the compact bar only so expanded cards float over windows.
     layer.set_exclusive_zone(HEIGHT as i32 + config.bar.margin_top);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -1049,13 +1856,50 @@ pub fn run() -> Result<(), String> {
     let now = Instant::now();
     let mut cpu_text = String::with_capacity(8);
     let mut ram_text = String::with_capacity(8);
+    let mut temp_text = String::with_capacity(8);
     let mut battery_text = String::with_capacity(8);
-    let mut clock_text = String::with_capacity(5);
+    let mut clock_text = String::with_capacity(24);
+    let mut speaker_text = String::with_capacity(8);
+    let mut mic_text = String::with_capacity(8);
+    let mut weather_text = String::with_capacity(12);
     format_percent(&mut cpu_text, 0.0);
     format_percent(&mut ram_text, ram_percent());
     let battery = battery_info();
     format_battery_text(&mut battery_text, battery.as_ref());
-    write_clock_time(&mut clock_text);
+    write_clock_time_fmt(&mut clock_text, config.clock.show_seconds);
+    if config.clock.show_date {
+        let mut date_buf = String::with_capacity(12);
+        write_date_short(
+            chrono::Local::now().date_naive(),
+            use_pt_br(config.clock.locale),
+            &mut date_buf,
+        );
+        clock_text.push_str(" · ");
+        clock_text.push_str(&date_buf);
+    }
+    let audio_ctrl = AudioController::new();
+    let audio_state = if (config.modules.audio || config.modules.mic) && audio_ctrl.is_available() {
+        let st = audio_ctrl.poll();
+        format_audio_text(&mut speaker_text, st.sink.volume);
+        format_audio_text(&mut mic_text, st.source.volume);
+        st
+    } else {
+        AudioState::default()
+    };
+    let keyboard = if config.modules.keyboard {
+        keyboard::active_layout()
+    } else {
+        None
+    };
+    let mut weather_loader = WeatherLoader::new();
+    let _ = weather_loader.poll(
+        config.modules.weather,
+        config.weather.location.as_str(),
+        config.weather.refresh_minutes,
+    );
+    if let Some(w) = weather_loader.current() {
+        w.write_temp(config.weather.unit, &mut weather_text);
+    }
 
     let mut bar = Bar {
         registry_state: RegistryState::new(&globals),
@@ -1072,6 +1916,12 @@ pub fn run() -> Result<(), String> {
         text,
         island,
         metrics_panel,
+        clock_panel,
+        audio_panel,
+        network_panel,
+        power_panel,
+        hits: PillHits::default(),
+        hovered_pill: None,
         metrics_hit: None,
         metrics_hovered: false,
         exit: false,
@@ -1088,6 +1938,13 @@ pub fn run() -> Result<(), String> {
         hovered_ws: None,
         ws_indicator_x: None,
         ws_indicator_target: None,
+        weather_loader,
+        weather_text,
+        audio_ctrl,
+        audio_state,
+        speaker_text,
+        mic_text,
+        keyboard,
         battery,
         battery_text,
         network: network_info(),
@@ -1098,6 +1955,7 @@ pub fn run() -> Result<(), String> {
         clock_text,
         cpu_text,
         ram_text,
+        temp_text,
     };
 
     // Event loop: Wayland events plus our own wake-ups for animation.
@@ -1205,14 +2063,24 @@ impl PointerHandler for Bar {
                     if self.island.set_hover(Some((x, y))) {
                         needs_redraw = true;
                     }
+                    if self.clock_panel.set_hover(Some((x, y))) {
+                        needs_redraw = true;
+                    }
+                    if self.audio_panel.set_hover(Some((x, y))) {
+                        needs_redraw = true;
+                    }
+                    if self.power_panel.set_hover(Some((x, y))) {
+                        needs_redraw = true;
+                    }
                     let next_ws = self.hit_test_workspace(x, y);
                     if next_ws != self.hovered_ws {
                         self.hovered_ws = next_ws;
                         needs_redraw = true;
                     }
-                    let next_metrics = self.hit_test_metrics(x, y);
-                    if next_metrics != self.metrics_hovered {
-                        self.metrics_hovered = next_metrics;
+                    let next_pill = self.hit_test_pill(x, y);
+                    if next_pill != self.hovered_pill {
+                        self.hovered_pill = next_pill;
+                        self.metrics_hovered = next_pill == Some(HoveredPill::Metrics);
                         needs_redraw = true;
                     }
                 }
@@ -1220,48 +2088,158 @@ impl PointerHandler for Bar {
                     if self.island.set_hover(None) {
                         needs_redraw = true;
                     }
+                    if self.clock_panel.set_hover(None) {
+                        needs_redraw = true;
+                    }
+                    if self.audio_panel.set_hover(None) {
+                        needs_redraw = true;
+                    }
+                    if self.power_panel.set_hover(None) {
+                        needs_redraw = true;
+                    }
                     if self.hovered_ws.take().is_some() {
                         needs_redraw = true;
                     }
-                    if self.metrics_hovered {
+                    if self.hovered_pill.take().is_some() || self.metrics_hovered {
                         self.metrics_hovered = false;
                         needs_redraw = true;
                     }
                 }
+                PointerEventKind::Axis { vertical, .. } => {
+                    let step = if vertical.discrete != 0 {
+                        -vertical.discrete.signum() * 5
+                    } else if vertical.absolute.abs() > 0.1 {
+                        -(vertical.absolute.signum() as i32) * 5
+                    } else {
+                        0
+                    };
+                    if step != 0 && self.audio_ctrl.is_available() {
+                        if self.hits.mic.is_some_and(|r| r.contains(x, y)) {
+                            self.audio_ctrl.adjust_source_volume(step as i8);
+                            self.refresh_audio();
+                            needs_redraw = true;
+                        } else if self.hits.speaker.is_some_and(|r| r.contains(x, y)) {
+                            self.audio_ctrl.adjust_sink_volume(step as i8);
+                            self.refresh_audio();
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                PointerEventKind::Press { button, .. } if button == BTN_RIGHT => {
+                    if self.audio_ctrl.is_available() {
+                        if self.hits.mic.is_some_and(|r| r.contains(x, y)) {
+                            self.audio_ctrl.toggle_source_mute();
+                            self.refresh_audio();
+                            needs_redraw = true;
+                        } else if self.hits.speaker.is_some_and(|r| r.contains(x, y)) {
+                            self.audio_ctrl.toggle_sink_mute();
+                            self.refresh_audio();
+                            needs_redraw = true;
+                        }
+                    }
+                }
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    if self.hit_test_metrics(x, y) {
-                        if self.metrics_panel.toggle() {
-                            let fresh_window = self.last_sample.elapsed() >= Duration::from_millis(250);
-                            if fresh_window {
-                                let usage = self.sample_detailed_metrics();
-                                self.cat_state = state_cat(usage);
-                                self.cat_anim.set_target(
-                                    self.cat_state,
-                                    self.config.animations.enabled && self.config.modules.cat,
-                                );
-                                format_percent(&mut self.cpu_text, usage);
-                                self.last_sample = Instant::now();
-                            } else {
-                                let prev_pct = self.metrics_panel.cpu_details_mut().total_percent;
-                                let _ = self.cpu.sample_details(self.metrics_panel.cpu_details_mut());
-                                self.metrics_panel.cpu_details_mut().total_percent = prev_pct;
-                                let ram = ram_details();
-                                format_percent(&mut self.ram_text, ram.percent());
-                                self.metrics_panel.set_ram_details(ram);
+                    if let Some(pill) = self.hit_test_pill(x, y) {
+                        match pill {
+                            HoveredPill::Metrics => {
+                                self.close_other_panels(Some(HoveredPill::Metrics));
+                                if self.metrics_panel.toggle() {
+                                    let fresh_window =
+                                        self.last_sample.elapsed() >= Duration::from_millis(250);
+                                    if fresh_window {
+                                        let usage = self.sample_detailed_metrics();
+                                        self.cat_state = state_cat(usage);
+                                        self.cat_anim.set_target(
+                                            self.cat_state,
+                                            self.config.animations.enabled
+                                                && self.config.modules.cat,
+                                        );
+                                        format_percent(&mut self.cpu_text, usage);
+                                        self.last_sample = Instant::now();
+                                    } else {
+                                        let prev_pct =
+                                            self.metrics_panel.cpu_details_mut().total_percent;
+                                        let _ = self
+                                            .cpu
+                                            .sample_details(self.metrics_panel.cpu_details_mut());
+                                        self.metrics_panel.cpu_details_mut().total_percent =
+                                            prev_pct;
+                                        self.format_temp_text();
+                                        let ram = ram_details();
+                                        format_percent(&mut self.ram_text, ram.percent());
+                                        self.metrics_panel.set_ram_details(ram);
+                                    }
+                                }
+                            }
+                            HoveredPill::Weather => {
+                                self.close_other_panels(None);
+                                self.weather_loader
+                                    .force_refresh(self.config.weather.location.as_str());
+                            }
+                            HoveredPill::Keyboard => {
+                                self.close_other_panels(None);
+                                let dev = self.keyboard.as_ref().map(|k| k.device.as_str());
+                                keyboard::switch_next(dev);
+                                self.keyboard = keyboard::active_layout();
+                            }
+                            HoveredPill::Audio => {
+                                self.close_other_panels(Some(HoveredPill::Audio));
+                                if self.audio_panel.toggle() {
+                                    self.refresh_audio();
+                                }
+                            }
+                            HoveredPill::Network => {
+                                self.close_other_panels(Some(HoveredPill::Network));
+                                if self.network_panel.toggle() {
+                                    let details = network_details();
+                                    self.network = details.status;
+                                    self.network_panel.update_details(details);
+                                }
+                            }
+                            HoveredPill::Clock => {
+                                self.close_other_panels(Some(HoveredPill::Clock));
+                                self.clock_panel.toggle();
+                            }
+                            HoveredPill::Power => {
+                                self.close_other_panels(Some(HoveredPill::Power));
+                                self.power_panel.toggle();
                             }
                         }
                         self.sync_surface_height();
                         needs_redraw = true;
                     } else if let Some(ws_id) = self.hit_test_workspace(x, y) {
-                        self.metrics_panel.close();
+                        self.close_other_panels(None);
                         workspaces::switch_to(ws_id);
                         self.poll_workspaces();
                         needs_redraw = true;
-                    } else if self.island.click(x, y) {
-                        self.metrics_panel.close();
+                    } else if self.clock_panel.click(x, y) {
                         needs_redraw = true;
-                    } else if self.metrics_panel.is_open() && !self.metrics_panel.contains(x, y) {
-                        self.metrics_panel.close();
+                    } else if let Some(action) = self.audio_panel.click(x, y) {
+                        match action {
+                            AudioPanelAction::ToggleSinkMute => self.audio_ctrl.toggle_sink_mute(),
+                            AudioPanelAction::ToggleSourceMute => {
+                                self.audio_ctrl.toggle_source_mute()
+                            }
+                            AudioPanelAction::SetSinkVolume(v) => {
+                                self.audio_ctrl.set_sink_volume(v)
+                            }
+                            AudioPanelAction::SetSourceVolume(v) => {
+                                self.audio_ctrl.set_source_volume(v)
+                            }
+                        }
+                        self.refresh_audio();
+                        needs_redraw = true;
+                    } else if let Some(action) = self.power_panel.click(x, y) {
+                        action.execute();
+                        needs_redraw = true;
+                    } else if self.power_panel.contains(x, y) {
+                        // Armed confirmation changed inside power panel.
+                        needs_redraw = true;
+                    } else if self.island.click(x, y) {
+                        self.close_other_panels(None);
+                        needs_redraw = true;
+                    } else if self.any_panel_open() && !self.any_panel_contains(x, y) {
+                        self.close_other_panels(None);
                         needs_redraw = true;
                     }
                 }
@@ -2004,8 +2982,8 @@ mod tests {
             row_y += row_heights[idx];
         }
 
-        std::fs::create_dir_all("assets/v0.6.0-beta").unwrap();
-        canvas.save_png("assets/v0.6.0-beta/preview.png").unwrap();
+        std::fs::create_dir_all("assets/v0.7.0-beta").unwrap();
+        canvas.save_png("assets/v0.7.0-beta/preview.png").unwrap();
     }
 
     #[test]
@@ -2315,7 +3293,7 @@ mod tests {
             frame_pm.save_png(&frame_path).unwrap();
         }
 
-        std::fs::create_dir_all("assets/v0.6.0-beta").unwrap();
+        std::fs::create_dir_all("assets/v0.7.0-beta").unwrap();
         let input_pattern = frames_dir.join("frame_%04d.png");
         let status = Command::new("ffmpeg")
             .args([
@@ -2328,13 +3306,13 @@ mod tests {
                 "split[s0][s1];[s0]palettegen=max_colors=160:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/v0.6.0-beta/preview.gif",
+                "assets/v0.7.0-beta/preview.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
 
         let _ = std::fs::remove_dir_all(&frames_dir);
-        assert!(status.success(), "ffmpeg failed to encode assets/v0.6.0-beta/preview.gif");
+        assert!(status.success(), "ffmpeg failed to encode assets/v0.7.0-beta/preview.gif");
     }
 
     fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {

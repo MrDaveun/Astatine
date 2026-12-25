@@ -1,10 +1,14 @@
 pub mod album_art;
+pub mod audio;
 pub mod battery;
 pub mod cat;
 pub mod clock;
 pub mod config;
 pub mod cpu;
+pub mod keyboard;
 pub mod music;
 pub mod network;
+pub mod power;
 pub mod ram;
+pub mod weather;
 pub mod workspaces;

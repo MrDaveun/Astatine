@@ -53,10 +53,11 @@ Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É d
 
 ## Recursos
 
-- **Esquerda**: Gato animado fora das pílulas com proporções equilibradas e transições suaves (`Sleeping`, `Awake`, `Walking`, `Agitated`), pílula unificada `CPU xx% | RAM xx%` clicável que expande em um **cartão de detalhes** (gráfico de histórico de CPU, uso por núcleo, frequência, temperatura, load average, barra segmentada de RAM, buffers, disponível e swap) e pílula de workspaces do Hyprland clicáveis (com indicador ativo deslizante)
-- **Centro**: Ilha multitarefas de música via MPRIS que expande suavemente para baixo em um **cartão retangular** ao passar o mouse ou clicar (configurável via `expand = "hover" | "click" | "always" | "never"`). Faz transição da capa desfocada (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `http(s)://` assíncrono via `curl`) no modo compacto para uma camada mais nítida (`96×96`) ao expandir, com borda esquerda suavizada e degradê horizontal até o preto puro atrás do título, artista e botões (`⏮ ⏯ ⏭`). Usa `wl_region` no Wayland para que as áreas transparentes ao lado dos cartões expandidos deixem os cliques passarem normalmente para as janelas abaixo, sem empurrar a *exclusive zone*
-- **Direita**: Ícone de rede (Ethernet, Wi-Fi com 5 níveis de sinal, dados móveis/tethering, selo de VPN, conectando, modo avião, rota limitada e offline) junto à pílula de bateria (ou em pílula própria em desktops sem bateria), ao lado da pílula do relógio (`HH:MM`)
-- **Animações refinadas**: Expansão com mola amortecida nos dois cartões, entrada escalonada do conteúdo, transições do gato (morph/salto), foco gradual da capa, *fade* no hover de cada botão e velocidade configurável
+- **Esquerda**: Gato animado fora das pílulas com proporções equilibradas e transições suaves (`Sleeping`, `Awake`, `Walking`, `Agitated`), pílula unificada `CPU xx% | RAM xx%` clicável (com temperatura opcional via `[metrics] show_temp = true`) que expande em um **cartão de detalhes** (gráfico de histórico de CPU, uso por núcleo, frequência, temperatura, load average, barra segmentada de RAM, buffers, disponível e swap), pílula de workspaces do Hyprland clicáveis (com indicador ativo deslizante) e **pílula de clima** opcional (`wttr.in` assíncrono via `curl`, ícones vetoriais de sol/lua/nuvem/chuva/tempestade/neve; clique para atualizar, oculta automaticamente offline)
+- **Centro**: Ilha multitarefas de música via MPRIS que expande suavemente em um **cartão retangular** ao passar o mouse ou clicar (configurável via `expand = "hover" | "click" | "always" | "never"`). Faz transição da capa desfocada (`mpris:artUrl`, PNG/JPEG/WebP, `file://` local e `http(s)://` assíncrono via `curl`) no modo compacto para uma camada mais nítida (`96×96`) ao expandir, com borda esquerda suavizada e degradê horizontal até o preto puro atrás do título, artista e botões (`⏮ ⏯ ⏭`). Usa `wl_region` no Wayland para que as áreas transparentes ao lado dos cartões expandidos deixem os cliques passarem normalmente para as janelas abaixo, sem empurrar a *exclusive zone*
+- **Direita**: Pílula combinada de **microfone e volume** (`wpctl` / `pactl`, scroll ajusta volume, botão direito silencia, botão esquerdo abre cartão mixer com sliders interativos), pílula de **layout de teclado** clicável (IPC nativo do Hyprland, alterna layout ao clicar), ícone de **rede clicável** (abre cartão com interface, IPv4, barra de sinal Wi-Fi, selo VPN e tráfego RX/TX ao vivo) junto à pílula de bateria, pílula do **relógio clicável** (segundos/data opcionais, abre **cartão de calendário** interativo com data localizada e navegação entre meses) e **botão de energia** (menu Bloquear, Suspender, Encerrar sessão, Reiniciar e Desligar com confirmação em dois cliques)
+- **Topo ou rodapé**: Defina `[bar] position = "bottom"` para ancorar a barra na borda inferior — todos os cartões expansíveis sobem automaticamente acima da barra
+- **Animações refinadas**: Expansão com mola amortecida em todos os cartões, entrada escalonada do conteúdo, transições do gato (morph/salto), foco gradual da capa, *fade* no hover de cada botão e velocidade configurável
 
 ## Instalação (sem precisar instalar Rust)
 
@@ -153,8 +154,8 @@ speed = 1.0                # 0.25..=3.0
 Ao enviar uma tag começando com `v` (`v*`), o GitHub Actions roda os testes automaticamente, compila o binário `x86_64-unknown-linux-gnu` e anexa `astatine-x86_64-linux.tar.gz` em **Releases**:
 
 ```bash
-git tag v0.6.0-beta
-git push origin v0.6.0-beta
+git tag v0.7.0-beta
+git push origin v0.7.0-beta
 ```
 
 ## Compilar a partir do código-fonte

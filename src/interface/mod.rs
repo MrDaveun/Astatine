@@ -1,8 +1,15 @@
+pub mod audio;
 pub mod battery;
+pub mod card;
 pub mod cat;
+pub mod clock;
 pub mod island;
+pub mod keyboard;
 pub mod metrics;
 pub mod network;
+pub mod network_panel;
 pub mod pixels;
+pub mod power;
 pub mod text;
+pub mod weather;
 pub mod window;

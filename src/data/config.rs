@@ -167,10 +167,33 @@ impl Colors {
     }
 }
 
+/// Screen edge where the floating bar is anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl BarPosition {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.eq_ignore_ascii_case("top") {
+            Some(Self::Top)
+        } else if raw.eq_ignore_ascii_case("bottom") {
+            Some(Self::Bottom)
+        } else {
+            None
+        }
+    }
+}
+
 /// Floating bar geometry and spacing options (`[bar]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarConfig {
-    /// Gap between the top screen edge and the floating bar, in pixels (`0..=48`).
+    /// Edge anchor: `"top"` (default) or `"bottom"`.
+    pub position: BarPosition,
+    /// Gap between the anchored screen edge and the floating bar, in pixels (`0..=48`).
     pub margin_top: i32,
     /// Horizontal margin on the left and right edges, in pixels (`0..=64`).
     pub margin_sides: i32,
@@ -181,6 +204,7 @@ pub struct BarConfig {
 impl Default for BarConfig {
     fn default() -> Self {
         Self {
+            position: BarPosition::Top,
             margin_top: 6,
             margin_sides: 10,
             radius: 12,
@@ -194,10 +218,15 @@ pub struct ModulesConfig {
     pub cat: bool,
     pub metrics: bool,
     pub workspaces: bool,
+    pub weather: bool,
     pub island: bool,
+    pub mic: bool,
+    pub keyboard: bool,
     pub network: bool,
+    pub audio: bool,
     pub battery: bool,
     pub clock: bool,
+    pub power: bool,
 }
 
 impl Default for ModulesConfig {
@@ -206,10 +235,15 @@ impl Default for ModulesConfig {
             cat: true,
             metrics: true,
             workspaces: true,
+            weather: true,
             island: true,
+            mic: true,
+            keyboard: true,
             network: true,
+            audio: true,
             battery: true,
             clock: true,
+            power: true,
         }
     }
 }
@@ -268,6 +302,134 @@ impl Default for IslandConfig {
     }
 }
 
+/// Metrics pill options (`[metrics]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MetricsConfig {
+    /// Show the CPU package temperature next to RAM inside the compact pill.
+    pub show_temp: bool,
+}
+
+/// Date/weekday formatting language for the clock & calendar (`[clock]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClockLocale {
+    #[default]
+    Auto,
+    PtBr,
+    En,
+}
+
+impl ClockLocale {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.eq_ignore_ascii_case("auto") {
+            Some(Self::Auto)
+        } else if eq_any_ci(raw, &["pt-br", "pt_br", "pt", "br"]) {
+            Some(Self::PtBr)
+        } else if eq_any_ci(raw, &["en", "en-us", "en_us"]) {
+            Some(Self::En)
+        } else {
+            None
+        }
+    }
+}
+
+/// Clock pill and calendar card options (`[clock]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClockConfig {
+    /// Display `HH:MM:SS` instead of `HH:MM` inside the compact pill.
+    pub show_seconds: bool,
+    /// Display a compact date label beside the time inside the pill.
+    pub show_date: bool,
+    /// Weekday/month language (`"auto"`, `"pt-br"`, or `"en"`).
+    pub locale: ClockLocale,
+}
+
+/// Temperature unit for the weather widget (`[weather]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeatherUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+impl WeatherUnit {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if eq_any_ci(raw, &["c", "celsius", "metric"]) {
+            Some(Self::Celsius)
+        } else if eq_any_ci(raw, &["f", "fahrenheit", "imperial"]) {
+            Some(Self::Fahrenheit)
+        } else {
+            None
+        }
+    }
+}
+
+/// Small `Copy` UTF-8 string stored inline so [`Config`] stays `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ShortText {
+    buf: [u8; 64],
+    len: u8,
+}
+
+impl ShortText {
+    pub const fn empty() -> Self {
+        Self {
+            buf: [0u8; 64],
+            len: 0,
+        }
+    }
+
+    pub fn from_str_trunc(s: &str) -> Self {
+        let trimmed = s.trim();
+        let mut out = Self::empty();
+        let mut end = trimmed.len().min(64);
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.buf[..end].copy_from_slice(&trimmed.as_bytes()[..end]);
+        out.len = end as u8;
+        out
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
+    }
+}
+
+impl Default for ShortText {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl std::fmt::Debug for ShortText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ShortText").field(&self.as_str()).finish()
+    }
+}
+
+/// Weather widget options (`[weather]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeatherConfig {
+    /// Optional city or query passed to `wttr.in` (empty = auto-detect by IP).
+    pub location: ShortText,
+    /// Temperature unit (`"c"` or `"f"`).
+    pub unit: WeatherUnit,
+    /// Polling interval in minutes (`5..=120`).
+    pub refresh_minutes: u16,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        Self {
+            location: ShortText::empty(),
+            unit: WeatherUnit::Celsius,
+            refresh_minutes: 15,
+        }
+    }
+}
+
 /// Motion and animation tuning (`[animations]`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimationsConfig {
@@ -292,7 +454,10 @@ pub struct Config {
     pub colors: Colors,
     pub bar: BarConfig,
     pub modules: ModulesConfig,
+    pub metrics: MetricsConfig,
     pub island: IslandConfig,
+    pub clock: ClockConfig,
+    pub weather: WeatherConfig,
     pub animations: AnimationsConfig,
 }
 
@@ -318,7 +483,9 @@ theme = \"gold\"
 # vpn = \"#78D2E1\"          # Active VPN indicator badge
 
 # Floating bar geometry (in pixels).
+# position: \"top\" (default) or \"bottom\"
 [bar]
+position = \"top\"
 margin_top = 6
 margin_sides = 10
 radius = 12
@@ -328,10 +495,19 @@ radius = 12
 cat = true
 metrics = true
 workspaces = true
+weather = true
 island = true
+mic = true
+keyboard = true
 network = true
+audio = true
 battery = true
 clock = true
+power = true
+
+# Optional CPU package temperature inside the compact metrics pill.
+[metrics]
+show_temp = false
 
 # Center music island behavior.
 # expand modes: \"hover\" (default), \"click\", \"always\", \"never\"
@@ -340,6 +516,19 @@ expand = \"hover\"
 album_art = true
 show_progress = true
 show_time = true
+
+# Clock pill and expandable calendar card.
+# locale: \"auto\" (default), \"pt-br\", \"en\"
+[clock]
+show_seconds = false
+show_date = false
+locale = \"auto\"
+
+# Weather pill (non-blocking curl via wttr.in; auto-hides while offline).
+[weather]
+location = \"\"
+unit = \"c\"
+refresh_minutes = 15
 
 # Animation & transition controls.
 [animations]
@@ -398,7 +587,11 @@ pub fn parse_config(raw: &str) -> Config {
                 pending_color_overrides.push((key, val));
             }
         } else if section.eq_ignore_ascii_case("bar") {
-            if key.eq_ignore_ascii_case("margin_top") {
+            if eq_any_ci(key, &["position", "anchor"]) {
+                if let Some(pos) = BarPosition::parse(val) {
+                    cfg.bar.position = pos;
+                }
+            } else if eq_any_ci(key, &["margin_top", "margin_y", "margin_edge"]) {
                 if let Ok(v) = val.parse::<i32>() {
                     cfg.bar.margin_top = v.clamp(0, 48);
                 }
@@ -419,14 +612,30 @@ pub fn parse_config(raw: &str) -> Config {
                     cfg.modules.metrics = flag;
                 } else if eq_any_ci(key, &["workspaces", "ws"]) {
                     cfg.modules.workspaces = flag;
+                } else if eq_any_ci(key, &["weather", "meteo"]) {
+                    cfg.modules.weather = flag;
                 } else if eq_any_ci(key, &["island", "music"]) {
                     cfg.modules.island = flag;
+                } else if eq_any_ci(key, &["mic", "microphone"]) {
+                    cfg.modules.mic = flag;
+                } else if eq_any_ci(key, &["keyboard", "kbd", "layout"]) {
+                    cfg.modules.keyboard = flag;
                 } else if eq_any_ci(key, &["network", "net"]) {
                     cfg.modules.network = flag;
+                } else if eq_any_ci(key, &["audio", "volume", "vol"]) {
+                    cfg.modules.audio = flag;
                 } else if eq_any_ci(key, &["battery", "bat"]) {
                     cfg.modules.battery = flag;
                 } else if eq_any_ci(key, &["clock", "time"]) {
                     cfg.modules.clock = flag;
+                } else if eq_any_ci(key, &["power", "session"]) {
+                    cfg.modules.power = flag;
+                }
+            }
+        } else if eq_any_ci(section, &["metrics", "system"]) {
+            if eq_any_ci(key, &["show_temp", "temperature", "temp"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.metrics.show_temp = flag;
                 }
             }
         } else if eq_any_ci(section, &["island", "music"]) {
@@ -445,6 +654,32 @@ pub fn parse_config(raw: &str) -> Config {
             } else if eq_any_ci(key, &["show_time", "timestamp"]) {
                 if let Some(flag) = parse_bool(val) {
                     cfg.island.show_time = flag;
+                }
+            }
+        } else if eq_any_ci(section, &["clock", "time"]) {
+            if eq_any_ci(key, &["show_seconds", "seconds"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.clock.show_seconds = flag;
+                }
+            } else if eq_any_ci(key, &["show_date", "date"]) {
+                if let Some(flag) = parse_bool(val) {
+                    cfg.clock.show_date = flag;
+                }
+            } else if eq_any_ci(key, &["locale", "lang"]) {
+                if let Some(loc) = ClockLocale::parse(val) {
+                    cfg.clock.locale = loc;
+                }
+            }
+        } else if eq_any_ci(section, &["weather", "meteo"]) {
+            if eq_any_ci(key, &["location", "city"]) {
+                cfg.weather.location = ShortText::from_str_trunc(val);
+            } else if eq_any_ci(key, &["unit", "units"]) {
+                if let Some(u) = WeatherUnit::parse(val) {
+                    cfg.weather.unit = u;
+                }
+            } else if eq_any_ci(key, &["refresh_minutes", "refresh", "interval"]) {
+                if let Ok(v) = val.parse::<u16>() {
+                    cfg.weather.refresh_minutes = v.clamp(5, 120);
                 }
             }
         } else if eq_any_ci(section, &["animations", "animation"]) {
@@ -735,5 +970,49 @@ mod tests {
     #[test]
     fn default_template_parses_to_default_config() {
         assert_eq!(parse_config(DEFAULT_CONFIG_TEMPLATE), Config::default());
+    }
+
+    #[test]
+    fn parses_extended_bottom_bar_features_config() {
+        let raw = r#"
+            [bar]
+            position = "bottom"
+            margin_y = 8
+
+            [modules]
+            weather = false
+            mic = false
+            keyboard = true
+            audio = true
+            power = false
+
+            [metrics]
+            show_temp = true
+
+            [clock]
+            show_seconds = true
+            show_date = true
+            locale = "pt-br"
+
+            [weather]
+            location = "Sao Paulo"
+            unit = "f"
+            refresh_minutes = 2
+        "#;
+        let cfg = parse_config(raw);
+        assert_eq!(cfg.bar.position, BarPosition::Bottom);
+        assert_eq!(cfg.bar.margin_top, 8);
+        assert!(!cfg.modules.weather);
+        assert!(!cfg.modules.mic);
+        assert!(cfg.modules.keyboard);
+        assert!(cfg.modules.audio);
+        assert!(!cfg.modules.power);
+        assert!(cfg.metrics.show_temp);
+        assert!(cfg.clock.show_seconds);
+        assert!(cfg.clock.show_date);
+        assert_eq!(cfg.clock.locale, ClockLocale::PtBr);
+        assert_eq!(cfg.weather.location.as_str(), "Sao Paulo");
+        assert_eq!(cfg.weather.unit, WeatherUnit::Fahrenheit);
+        assert_eq!(cfg.weather.refresh_minutes, 5); // clamped
     }
 }
