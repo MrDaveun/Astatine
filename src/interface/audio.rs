@@ -9,7 +9,7 @@ use tiny_skia::{
 
 use super::card::{
     draw_card_divider, draw_card_header, draw_card_shell, fill_path, layout_card, scale_alpha,
-    stroke_path, CardSpring, HitRect, CARD_PAD_X, HOVER_BG, TRACK_BG,
+    CardSpring, HitRect, CARD_PAD_X, CARD_PAD_Y, HOVER_BG, TRACK_BG,
 };
 use super::text::TextRenderer;
 use super::window::rounded_rect;

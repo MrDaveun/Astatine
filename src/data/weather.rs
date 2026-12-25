@@ -162,7 +162,19 @@ impl Default for WeatherLoader {
 fn fetch_wttr(location: &str) -> Option<WeatherData> {
     let url = build_wttr_url(location);
     let output = Command::new("curl")
-        .args(["-fsSL", "--max-time", "6", "--max-filesize", "524288", &url])
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "6",
+            "--max-filesize",
+            "524288",
+            "--",
+            &url,
+        ])
         .output()
         .ok()?;
     if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > MAX_JSON_BYTES

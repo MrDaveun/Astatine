@@ -256,11 +256,12 @@ impl ClockPanel {
         // Month navigation row.
         let nav_y = div2_y + 7.0;
         write_month_year(self.view_year, self.view_month, pt_br, &mut self.buf_a);
+        let nav_base = nav_y + text.centered_baseline(NAV_BTN, 10.8);
         text.draw_baseline_clipped(
             pixmap,
             &self.buf_a,
             lx,
-            nav_y + text.centered_baseline(NAV_BTN, 10.8),
+            nav_base,
             10.8,
             scale_alpha(self.colors.text, content_alpha),
             clip_l,

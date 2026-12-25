@@ -17,19 +17,24 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/v0.6.0-beta/preview.gif" alt="Prévia animada do Astatine (v0.6.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.gif" alt="Prévia animada do Astatine (v0.7.0-beta)" width="100%" />
   <br />
-  <sub>Prévia animada da <code>v0.6.0-beta</code> (cartão expansível de CPU/RAM, capa mais nítida ao expandir, transições animadas do gato e blur de vidro simulado)</sub>
+  <sub>Prévia animada da <code>v0.7.0-beta</code> (novo fundo editorial fosco, clima, mixer de áudio/microfone, layout de teclado, calendário, painel CPU/RAM e capa mais nítida ao expandir)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.6.0-beta/preview.png" alt="Prévia estática do Astatine (v0.6.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.png" alt="Prévia estática do Astatine (v0.7.0-beta)" width="100%" />
   <br />
-  <sub>Prévia estática da <code>v0.6.0-beta</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + painel de CPU/RAM expandido, capa mais nítida e blur fosco)</sub>
+  <sub>Prévia estática da <code>v0.7.0-beta</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + cartões expansíveis da v0.7.0 e fundo fosco refinado)</sub>
 </p>
 
 <details>
-  <summary>Prévias anteriores (<code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Prévias anteriores (<code>v0.6.0-beta</code>, <code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.6.0-beta</code></strong><br />
+    <img src="assets/v0.6.0-beta/preview.gif" alt="Prévia animada do Astatine (v0.6.0-beta)" width="100%" />
+    <img src="assets/v0.6.0-beta/preview.png" alt="Prévia do Astatine (v0.6.0-beta)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.5</code></strong><br />
     <img src="assets/v0.1.0-beta.5/preview.gif" alt="Prévia animada do Astatine (v0.1.0-beta.5)" width="100%" />

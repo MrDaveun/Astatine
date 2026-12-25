@@ -248,10 +248,15 @@ fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
         let out = Command::new("curl")
             .args([
                 "-fsSL",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
                 "--max-time",
                 "4",
                 "--max-filesize",
                 "8388608",
+                "--",
                 url,
             ])
             .output()

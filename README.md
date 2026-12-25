@@ -17,19 +17,24 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/v0.6.0-beta/preview.gif" alt="Astatine Animated Preview (v0.6.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.gif" alt="Astatine Animated Preview (v0.7.0-beta)" width="100%" />
   <br />
-  <sub>Animated preview of <code>v0.6.0-beta</code> (expandable CPU/RAM details card, sharper expanded album art, animated cat state transitions &amp; simulated Hyprland glass blur)</sub>
+  <sub>Animated preview of <code>v0.7.0-beta</code> (editorial glass backdrop, weather, audio/mic mixer, keyboard layout, calendar, expandable CPU/RAM panel &amp; sharper expanded album art)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.6.0-beta/preview.png" alt="Astatine Static Preview (v0.6.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.png" alt="Astatine Static Preview (v0.7.0-beta)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.6.0-beta</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + expanded CPU/RAM panel, sharper cover art &amp; frosted glass blur)</sub>
+  <sub>Static preview of <code>v0.7.0-beta</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + all v0.7.0 dropdown cards &amp; frosted glass backdrop)</sub>
 </p>
 
 <details>
-  <summary>Previous previews (<code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <summary>Previous previews (<code>v0.6.0-beta</code>, <code>v0.1.0-beta.5</code>, <code>v0.1.0-beta.4</code>, <code>v0.1.0-beta.3</code>, <code>v0.1.0-beta.2</code>)</summary>
+  <p align="center">
+    <strong><code>v0.6.0-beta</code></strong><br />
+    <img src="assets/v0.6.0-beta/preview.gif" alt="Astatine Animated Preview (v0.6.0-beta)" width="100%" />
+    <img src="assets/v0.6.0-beta/preview.png" alt="Astatine Preview (v0.6.0-beta)" width="100%" />
+  </p>
   <p align="center">
     <strong><code>v0.1.0-beta.5</code></strong><br />
     <img src="assets/v0.1.0-beta.5/preview.gif" alt="Astatine Animated Preview (v0.1.0-beta.5)" width="100%" />

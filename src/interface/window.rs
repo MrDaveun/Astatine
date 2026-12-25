@@ -45,7 +45,7 @@ use super::metrics::MetricsPanel;
 use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
 use super::network_panel::NetworkPanel;
 use super::pixels::rgba_to_argb;
-use super::power::{draw_power_icon, PowerPanel, ICON_WIDTH as POWER_ICON_WIDTH};
+use super::power::{draw_power_icon, PowerPanel};
 use super::text::TextRenderer;
 use super::weather::{draw_weather_icon, ICON_WIDTH as WEATHER_ICON_WIDTH};
 use crate::data::audio::{AudioController, AudioState};
@@ -778,11 +778,12 @@ fn paint_side_pills_ext(
             PILL_BORDER,
         );
         draw_pill(pixmap, clock_pill_x, pill_y, clock_pill_w, PILL_HEIGHT, fill, border);
+        let clock_base = bar_y + text.centered_baseline(h, CLOCK_FONT_SIZE);
         text.draw_baseline(
             pixmap,
             clock,
             clock_pill_x + PILL_PAD_X,
-            bar_y + text.centered_baseline(h, CLOCK_FONT_SIZE),
+            clock_base,
             CLOCK_FONT_SIZE,
             colors.text,
         );
@@ -1673,7 +1674,7 @@ impl Bar {
                 let add_rect = |rect: (f32, f32, f32, f32, f32)| {
                     let (rx, ry, rw, rh, _) = rect;
                     let ix = (rx.floor() as i32 - 2).max(0);
-                    let iy = ry.floor() as i32.max(0);
+                    let iy = (ry.floor() as i32).max(0);
                     let iw = (rw.ceil() as i32 + 4).min(w as i32 - ix).max(0);
                     let ih = (rh.ceil() as i32 + 2).min(h as i32 - iy).max(0);
                     region.add(ix, iy, iw, ih);
@@ -1856,7 +1857,7 @@ pub fn run() -> Result<(), String> {
     let now = Instant::now();
     let mut cpu_text = String::with_capacity(8);
     let mut ram_text = String::with_capacity(8);
-    let mut temp_text = String::with_capacity(8);
+    let temp_text = String::with_capacity(8);
     let mut battery_text = String::with_capacity(8);
     let mut clock_text = String::with_capacity(24);
     let mut speaker_text = String::with_capacity(8);
@@ -2450,23 +2451,24 @@ mod tests {
         assert!(max_x_full - min_x_full > 400.0);
     }
 
-    /// Generates a rich wallpaper with crisp geometric ribbons, radial color accents,
-    /// and subtle texture lines so the simulated Hyprland glass blur behind the bar
-    /// is unmistakably visible.
+    /// Generates a refined obsidian-indigo atmospheric wallpaper with layered
+    /// silk horizon ridges and crisp rim highlights so frosted-glass blur behind
+    /// the bar and expanded cards looks clean and editorial.
     fn build_preview_wallpaper(w: u32, h: u32) -> Pixmap {
         use tiny_skia::{Color, GradientStop, LinearGradient, Point, RadialGradient, SpreadMode};
 
         let mut pm = Pixmap::new(w, h).unwrap();
         let (wf, hf) = (w as f32, h as f32);
 
+        // Deep obsidian-to-midnight-slate atmospheric gradient.
         let base = LinearGradient::new(
             Point::from_xy(0.0, 0.0),
             Point::from_xy(wf, hf),
             vec![
-                GradientStop::new(0.0, Color::from_rgba8(18, 24, 44, 255)),
-                GradientStop::new(0.35, Color::from_rgba8(44, 28, 66, 255)),
-                GradientStop::new(0.70, Color::from_rgba8(68, 42, 48, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(16, 28, 42, 255)),
+                GradientStop::new(0.0, Color::from_rgba8(9, 12, 20, 255)),
+                GradientStop::new(0.38, Color::from_rgba8(14, 21, 36, 255)),
+                GradientStop::new(0.72, Color::from_rgba8(20, 18, 34, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(9, 14, 22, 255)),
             ],
             SpreadMode::Pad,
             Transform::identity(),
@@ -2482,13 +2484,12 @@ mod tests {
             None,
         );
 
-        // Glowing color orbs placed to intersect the translucent floating bar.
-        let orbs: [(f32, f32, f32, (u8, u8, u8, u8)); 5] = [
-            (0.14, 0.32, 0.22, (240, 178, 68, 125)),
-            (0.38, 0.58, 0.24, (96, 155, 255, 118)),
-            (0.60, 0.30, 0.22, (226, 98, 185, 115)),
-            (0.84, 0.45, 0.23, (58, 212, 168, 115)),
-            (0.50, 0.85, 0.26, (255, 130, 88, 90)),
+        // Restrained studio color blooms (champagne, steel-blue, twilight violet, deep teal).
+        let orbs: [(f32, f32, f32, (u8, u8, u8, u8)); 4] = [
+            (0.16, 0.22, 0.30, (176, 134, 78, 86)),
+            (0.46, 0.14, 0.34, (66, 118, 214, 92)),
+            (0.74, 0.36, 0.30, (116, 78, 178, 82)),
+            (0.88, 0.78, 0.28, (36, 142, 152, 74)),
         ];
         for (ox, oy, or, c) in orbs {
             let cx = wf * ox;
@@ -2500,7 +2501,7 @@ mod tests {
                 r,
                 vec![
                     GradientStop::new(0.0, Color::from_rgba8(c.0, c.1, c.2, c.3)),
-                    GradientStop::new(0.55, Color::from_rgba8(c.0, c.1, c.2, c.3 / 3)),
+                    GradientStop::new(0.50, Color::from_rgba8(c.0, c.1, c.2, c.3 / 3)),
                     GradientStop::new(1.0, Color::from_rgba8(c.0, c.1, c.2, 0)),
                 ],
                 SpreadMode::Pad,
@@ -2518,43 +2519,86 @@ mod tests {
             }
         }
 
-        // Crisp diagonal light bands so blurred vs unblurred regions contrast clearly.
-        let bands: [(f32, f32, (u8, u8, u8, u8)); 6] = [
-            (0.08, 14.0, (255, 224, 140, 58)),
-            (0.26, 9.0, (130, 195, 255, 54)),
-            (0.45, 16.0, (235, 150, 255, 48)),
-            (0.64, 10.0, (255, 165, 130, 54)),
-            (0.79, 13.0, (110, 240, 200, 54)),
-            (0.93, 8.0, (255, 255, 255, 44)),
+        // Layered sweeping silk glass ridges with delicate specular rim lighting.
+        let ridges: [(f32, f32, f32, f32, (u8, u8, u8, u8), (u8, u8, u8, u8)); 3] = [
+            // (left_y, c1_y, c2_y, right_y, top_fill, rim_color)
+            (0.62, 0.26, 0.72, 0.38, (24, 34, 58, 145), (168, 200, 255, 58)),
+            (0.76, 0.44, 0.84, 0.56, (18, 24, 42, 168), (218, 198, 162, 46)),
+            (0.88, 0.64, 0.94, 0.74, (11, 15, 24, 205), (140, 215, 224, 40)),
         ];
-        for (start_frac, thickness, color) in bands {
-            let sx = wf * start_frac;
-            let shift = hf * 0.42;
+        for (ly, c1y, c2y, ry, fill_c, rim_c) in ridges {
             let mut pb = PathBuilder::new();
-            pb.move_to(sx, 0.0);
-            pb.line_to(sx + thickness, 0.0);
-            pb.line_to(sx + thickness - shift, hf);
-            pb.line_to(sx - shift, hf);
+            pb.move_to(0.0, hf * ly);
+            pb.cubic_to(wf * 0.30, hf * c1y, wf * 0.68, hf * c2y, wf, hf * ry);
+            pb.line_to(wf, hf);
+            pb.line_to(0.0, hf);
             pb.close();
-            if let Some(path) = pb.finish() {
-                let mut p = Paint::default();
-                p.set_color_rgba8(color.0, color.1, color.2, color.3);
-                p.anti_alias = true;
-                pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+            if let Some(fill_path) = pb.finish() {
+                let lg = LinearGradient::new(
+                    Point::from_xy(0.0, hf * (ly.min(c1y).min(ry))),
+                    Point::from_xy(0.0, hf),
+                    vec![
+                        GradientStop::new(0.0, Color::from_rgba8(fill_c.0, fill_c.1, fill_c.2, fill_c.3)),
+                        GradientStop::new(1.0, Color::from_rgba8(8, 11, 18, 235)),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                )
+                .unwrap();
+                pm.fill_path(
+                    &fill_path,
+                    &Paint {
+                        shader: lg,
+                        anti_alias: true,
+                        ..Paint::default()
+                    },
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+
+            let mut rim = PathBuilder::new();
+            rim.move_to(0.0, hf * ly);
+            rim.cubic_to(wf * 0.30, hf * c1y, wf * 0.68, hf * c2y, wf, hf * ry);
+            if let Some(rim_path) = rim.finish() {
+                let mut rp = Paint::default();
+                rp.set_color_rgba8(rim_c.0, rim_c.1, rim_c.2, rim_c.3);
+                rp.anti_alias = true;
+                pm.stroke_path(
+                    &rim_path,
+                    &rp,
+                    &Stroke {
+                        width: 1.25,
+                        ..Stroke::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
             }
         }
 
-        // Subtle crisp architectural grid dots behind the bar to showcase optical diffusion.
-        let mut dot_paint = Paint::default();
-        dot_paint.set_color_rgba8(255, 255, 255, 48);
-        dot_paint.anti_alias = true;
-        let step = 28u32;
-        for gy in (12..h).step_by(step as usize) {
-            for gx in (12..w).step_by(step as usize) {
-                if let Some(circle) = PathBuilder::from_circle(gx as f32, gy as f32, 1.35) {
-                    pm.fill_path(&circle, &dot_paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
+        // Subtle radial edge vignette for studio depth.
+        if let Some(vig) = RadialGradient::new(
+            Point::from_xy(wf * 0.5, hf * 0.45),
+            Point::from_xy(wf * 0.5, hf * 0.45),
+            wf.max(hf) * 0.72,
+            vec![
+                GradientStop::new(0.55, Color::from_rgba8(0, 0, 0, 0)),
+                GradientStop::new(1.0, Color::from_rgba8(4, 6, 10, 128)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            pm.fill_rect(
+                tiny_skia::Rect::from_xywh(0.0, 0.0, wf, hf).unwrap(),
+                &Paint {
+                    shader: vig,
+                    ..Paint::default()
+                },
+                Transform::identity(),
+                None,
+            );
         }
 
         pm
@@ -2719,7 +2763,7 @@ mod tests {
         let canvas_h = top_pad * 2 + row_heights.iter().sum::<u32>();
 
         let mut canvas = build_preview_wallpaper(canvas_w, canvas_h);
-        let blurred_bg = blur_pixmap_copy(&canvas, 11);
+        let blurred_bg = blur_pixmap_copy(&canvas, 14);
 
         let mut text = TextRenderer::new().unwrap();
         let mods = ModulesConfig::default();
@@ -3007,7 +3051,7 @@ mod tests {
         let total_frames: u32 = 276; // 9.2s seamless loop
 
         let bg = build_preview_wallpaper(canvas_w, canvas_h);
-        let blurred_bg = blur_pixmap_copy(&bg, 11);
+        let blurred_bg = blur_pixmap_copy(&bg, 14);
 
         let frames_dir = std::env::temp_dir().join("astatine_preview_gif_frames");
         let _ = std::fs::remove_dir_all(&frames_dir);
@@ -3303,7 +3347,7 @@ mod tests {
                 "-i",
                 input_pattern.to_str().unwrap(),
                 "-filter_complex",
-                "split[s0][s1];[s0]palettegen=max_colors=160:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
+                "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2:diff_mode=rectangle",
                 "-loop",
                 "0",
                 "assets/v0.7.0-beta/preview.gif",
