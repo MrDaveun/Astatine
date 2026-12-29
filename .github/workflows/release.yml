@@ -47,12 +47,8 @@ jobs:
 
       - name: Run tests and build release binary
         run: |
-          FLAGS=""
-          if [ -f Cargo.lock ]; then
-            FLAGS="--locked"
-          fi
-          cargo test $FLAGS
-          cargo build --release $FLAGS
+          cargo test
+          cargo build --release
 
       - name: Check shared library dependencies
         run: ldd target/release/astatine

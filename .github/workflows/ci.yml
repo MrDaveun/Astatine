@@ -55,9 +55,4 @@ jobs:
           cache-on-failure: false
 
       - name: Run tests
-        run: |
-          if [ -f Cargo.lock ]; then
-            cargo test --locked
-          else
-            cargo test
-          fi
+        run: cargo test
