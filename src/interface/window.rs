@@ -3376,8 +3376,8 @@ mod tests {
             row_y += row_heights[idx];
         }
 
-        std::fs::create_dir_all("assets/v0.7.0-beta").unwrap();
-        canvas.save_png("assets/v0.7.0-beta/preview.png").unwrap();
+        std::fs::create_dir_all("assets/v0.1.0").unwrap();
+        canvas.save_png("assets/v0.1.0/preview.png").unwrap();
     }
 
     #[test]
@@ -3687,7 +3687,7 @@ mod tests {
             frame_pm.save_png(&frame_path).unwrap();
         }
 
-        std::fs::create_dir_all("assets/v0.7.0-beta").unwrap();
+        std::fs::create_dir_all("assets/v0.1.0").unwrap();
         let input_pattern = frames_dir.join("frame_%04d.png");
         let status = Command::new("ffmpeg")
             .args([
@@ -3700,13 +3700,13 @@ mod tests {
                 "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2:diff_mode=rectangle",
                 "-loop",
                 "0",
-                "assets/v0.7.0-beta/preview.gif",
+                "assets/v0.1.0/preview.gif",
             ])
             .status()
             .expect("ffmpeg must be installed to generate preview.gif");
 
         let _ = std::fs::remove_dir_all(&frames_dir);
-        assert!(status.success(), "ffmpeg failed to encode assets/v0.7.0-beta/preview.gif");
+        assert!(status.success(), "ffmpeg failed to encode assets/v0.1.0/preview.gif");
     }
 
     fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {

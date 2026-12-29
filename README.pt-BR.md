@@ -192,6 +192,10 @@ cargo test
 cargo build --release
 ```
 
+## Agradecimentos
+
+Um agradecimento especial a [@mateusbrt22-tech](https://github.com/mateusbrt22-tech) por ter sido o testador beta e ajudado com feedbacks!
+
 ## Licença
 
 MIT — veja [LICENSE](LICENSE). A fonte embutida `Poppins-Regular` é licenciada sob a [SIL Open Font License 1.1](assets/OFL.txt).

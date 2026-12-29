@@ -192,6 +192,10 @@ cargo test
 cargo build --release
 ```
 
+## Acknowledgments
+
+Special thanks to [@mateusbrt22-tech](https://github.com/mateusbrt22-tech) for testing the beta builds and providing valuable feedback!
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The embedded `Poppins-Regular` font is licensed under the [SIL Open Font License 1.1](assets/OFL.txt).

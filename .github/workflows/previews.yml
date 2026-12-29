@@ -1,0 +1,57 @@
+name: Generate Previews
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: previews-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  render-previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install system dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev ffmpeg
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-x86_64
+          cache-workspace-crates: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Render v0.1.0 preview PNG and GIF
+        run: |
+          cargo test -- --ignored generate_preview_png
+          cargo test -- --ignored generate_preview_gif
+
+      - name: Update README links and commit previews
+        run: |
+          sed -i 's|src="assets/v0.7.0-beta/preview\.|src="assets/v0.1.0/preview.|g' README.md README.pt-BR.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/v0.1.0/preview.png assets/v0.1.0/preview.gif README.md README.pt-BR.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update v0.1.0 preview images [skip ci]"
+            git push
+          fi
