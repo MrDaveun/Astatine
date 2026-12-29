@@ -17,13 +17,13 @@
 Escrita em Rust puro com `smithay-client-toolkit`, `tiny-skia` e `fontdue`. É distribuída como um único binário Linux (`x86_64`) pronto para rodar, com fonte embutida (`Poppins-Regular`) e um gato animado que reage ao uso de CPU.
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.gif" alt="Prévia animada do Astatine (v0.1.0)" width="100%" />
+  <img src="assets/v0.1.0/preview.gif" alt="Prévia animada do Astatine (v0.1.0)" width="100%" />
   <br />
   <sub>Prévia animada da <code>v0.1.0</code> (novo fundo editorial fosco, clima, mixer de áudio/microfone, layout de teclado, calendário, painel CPU/RAM e capa mais nítida ao expandir)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.png" alt="Prévia estática do Astatine (v0.1.0)" width="100%" />
+  <img src="assets/v0.1.0/preview.png" alt="Prévia estática do Astatine (v0.1.0)" width="100%" />
   <br />
   <sub>Prévia estática da <code>v0.1.0</code> (temas <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + todos os cartões expansíveis e fundo fosco refinado)</sub>
 </p>

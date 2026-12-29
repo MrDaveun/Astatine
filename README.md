@@ -17,13 +17,13 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.gif" alt="Astatine Animated Preview (v0.1.0)" width="100%" />
+  <img src="assets/v0.1.0/preview.gif" alt="Astatine Animated Preview (v0.1.0)" width="100%" />
   <br />
   <sub>Animated preview of <code>v0.1.0</code> (editorial glass backdrop, weather, audio/mic mixer, keyboard layout, calendar, expandable CPU/RAM panel &amp; sharper expanded album art)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.png" alt="Astatine Static Preview (v0.1.0)" width="100%" />
+  <img src="assets/v0.1.0/preview.png" alt="Astatine Static Preview (v0.1.0)" width="100%" />
   <br />
   <sub>Static preview of <code>v0.1.0</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + all dropdown cards &amp; frosted glass backdrop)</sub>
 </p>
