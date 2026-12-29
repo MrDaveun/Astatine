@@ -5,9 +5,14 @@ on:
     types:
       - published
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex: v0.1.0)"
+        required: false
+        type: string
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.event.release.tag_name || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -28,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
 
       - name: Install system dependencies
@@ -64,11 +70,11 @@ jobs:
           rm -f dist/astatine
 
       - name: Upload / Create GitHub Release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'release' || inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
           files: dist/astatine-x86_64-linux.tar.gz
           generate_release_notes: ${{ github.event_name != 'release' }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(inputs.tag || github.event.release.tag_name || github.ref_name, '-') }}
+          make_latest: ${{ !contains(inputs.tag || github.event.release.tag_name || github.ref_name, '-') }}
