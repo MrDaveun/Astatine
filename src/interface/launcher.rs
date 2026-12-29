@@ -114,6 +114,10 @@ impl LauncherPanel {
         self.spring.is_visible()
     }
 
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn toggle(&mut self) -> bool {
         let open = self.spring.toggle(self.anim_cfg);
         if open {

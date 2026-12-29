@@ -36,7 +36,7 @@ use super::audio::{
     draw_mic_icon, draw_speaker_icon, AudioPanel, AudioPanelAction, MIC_ICON_W, SPEAKER_ICON_W,
 };
 use super::battery::draw_battery_colored;
-use super::card::HitRect;
+use super::card::{scale_alpha, CardSpring, HitRect};
 use super::cat::{draw_cat_animated, CatAnimator};
 use super::clock::ClockPanel;
 use super::island::Island;
@@ -172,6 +172,7 @@ struct Bar {
     text: TextRenderer,
     island: Island,
     launcher_panel: LauncherPanel,
+    launcher_expand: CardSpring,
     metrics_panel: MetricsPanel,
     clock_panel: ClockPanel,
     audio_panel: AudioPanel,
@@ -363,6 +364,10 @@ struct ExtraSideData<'a> {
     temp_text: &'a str,
     hovered_pill: Option<HoveredPill>,
     launcher_open: bool,
+    launcher_expand: f32,
+    launcher_query: &'a str,
+    pt_br: bool,
+    defer_launcher: bool,
     clock_open: bool,
     audio_open: bool,
     network_open: bool,
@@ -383,6 +388,10 @@ impl Default for ExtraSideData<'_> {
             temp_text: "",
             hovered_pill: None,
             launcher_open: false,
+            launcher_expand: 0.0,
+            launcher_query: "",
+            pt_br: false,
+            defer_launcher: false,
             clock_open: false,
             audio_open: false,
             network_open: false,
@@ -390,6 +399,96 @@ impl Default for ExtraSideData<'_> {
             hits: None,
         }
     }
+}
+
+/// Draws the search magnifying-glass pill that smoothly expands sideways into a search bar on hover.
+#[allow(clippy::too_many_arguments)]
+fn draw_search_pill(
+    pixmap: &mut Pixmap,
+    text: &mut TextRenderer,
+    x: f32,
+    pill_y: f32,
+    bar_y: f32,
+    bar_h: f32,
+    max_right: f32,
+    expand: f32,
+    hovered: bool,
+    open: bool,
+    query: &str,
+    pt_br: bool,
+    colors: &Colors,
+) -> HitRect {
+    let e = expand.clamp(0.0, 1.0);
+    let max_w = (max_right - x).max(PILL_HEIGHT).min(310.0);
+    let pill_w = PILL_HEIGHT + (max_w - PILL_HEIGHT) * e;
+    let center_y = bar_y + bar_h * 0.5;
+
+    let (base_fill, base_border) = pill_style(colors, hovered, open, PILL_BORDER);
+    let fill = if e > 0.01 && !open {
+        let boost = (e * 12.0).round() as u8;
+        (
+            base_fill.0.saturating_add(boost),
+            base_fill.1.saturating_add(boost),
+            base_fill.2.saturating_add(boost + 2),
+            base_fill.3.max(228),
+        )
+    } else {
+        base_fill
+    };
+    let border = if open {
+        colors.accent_border()
+    } else {
+        let ab = colors.accent_border();
+        (
+            (base_border.0 as f32 + (ab.0 as f32 - base_border.0 as f32) * e).round() as u8,
+            (base_border.1 as f32 + (ab.1 as f32 - base_border.1 as f32) * e).round() as u8,
+            (base_border.2 as f32 + (ab.2 as f32 - base_border.2 as f32) * e).round() as u8,
+            (base_border.3 as f32 + (ab.3 as f32 - base_border.3 as f32) * e).round() as u8,
+        )
+    };
+
+    draw_pill(pixmap, x, pill_y, pill_w, PILL_HEIGHT, fill, border);
+
+    let icon_cx = x + PILL_HEIGHT * 0.5;
+    let icon_col = if hovered || open || e > 0.15 {
+        colors.accent
+    } else {
+        colors.muted
+    };
+    draw_search_icon(pixmap, icon_cx, center_y, 0.84, icon_col);
+
+    // Fade/slide placeholder or live query text inside the expanding bar.
+    let text_alpha = ((e - 0.14) / 0.86).clamp(0.0, 1.0);
+    if text_alpha > 0.01 && pill_w > PILL_HEIGHT + 28.0 {
+        let text_x = x + 26.0 + (1.0 - text_alpha) * 4.0;
+        let clip_l = (x + 22.0).floor() as i32;
+        let clip_r = (x + pill_w - 10.0).ceil() as i32;
+        if clip_r > clip_l + 6 {
+            let base = bar_y + text.centered_baseline(bar_h, METRIC_FONT_SIZE);
+            let (label, color) = if !query.is_empty() {
+                (query, scale_alpha(colors.text, text_alpha))
+            } else {
+                let ph = if pt_br {
+                    "Buscar programas..."
+                } else {
+                    "Search apps..."
+                };
+                (ph, scale_alpha(colors.muted, text_alpha * 0.88))
+            };
+            text.draw_baseline_clipped(
+                pixmap,
+                label,
+                text_x,
+                base,
+                METRIC_FONT_SIZE,
+                color,
+                clip_l,
+                clip_r,
+            );
+        }
+    }
+
+    HitRect::new(x, pill_y, pill_w, PILL_HEIGHT)
 }
 
 fn pill_style(colors: &Colors, hovered: bool, open: bool, default_border: Rgba) -> (Rgba, Rgba) {
@@ -549,25 +648,6 @@ fn paint_side_pills_ext(
     } else {
         PADDING_X - PILL_GAP
     };
-
-    // ---- Left circular button: Program search / app launcher ----
-    if modules.launcher {
-        let l_w = PILL_HEIGHT;
-        let l_x = left_end + PILL_GAP;
-        let hovered = extra.hovered_pill == Some(HoveredPill::Launcher);
-        let (fill, border) = pill_style(colors, hovered, extra.launcher_open, PILL_BORDER);
-        draw_pill(pixmap, l_x, pill_y, l_w, PILL_HEIGHT, fill, border);
-        let icon_col = if hovered || extra.launcher_open {
-            colors.accent
-        } else {
-            colors.muted
-        };
-        draw_search_icon(pixmap, l_x + l_w * 0.5, center_y, 0.84, icon_col);
-        if let Some(hits) = extra.hits.as_deref_mut() {
-            hits.launcher = Some(HitRect::new(l_x, pill_y, l_w, PILL_HEIGHT));
-        }
-        left_end = l_x + l_w;
-    }
 
     // ---- Left pill: CPU & RAM (plus optional temp) together ----
     if modules.metrics {
@@ -1180,6 +1260,45 @@ fn paint_side_pills_ext(
         (false, false) => right_cursor + PILL_GAP,
     };
 
+    // ---- Search magnifying-glass button (expands smoothly rightwards over the music slot) ----
+    let launcher_anchor_x = if modules.launcher {
+        let l_x = left_end + PILL_GAP;
+        // Reserve only the collapsed button width so the music island stays centered while zooming.
+        left_end = l_x + PILL_HEIGHT;
+        Some(l_x)
+    } else {
+        None
+    };
+
+    if let Some(l_x) = launcher_anchor_x {
+        let max_right = (right_start - ISLAND_MARGIN_X).max(l_x + PILL_HEIGHT);
+        let e = extra.launcher_expand.clamp(0.0, 1.0);
+        let max_w = (max_right - l_x).max(PILL_HEIGHT).min(310.0);
+        let hit_w = PILL_HEIGHT + (max_w - PILL_HEIGHT) * e;
+        let hit = if extra.defer_launcher {
+            HitRect::new(l_x, pill_y, hit_w, PILL_HEIGHT)
+        } else {
+            draw_search_pill(
+                pixmap,
+                text,
+                l_x,
+                pill_y,
+                bar_y,
+                h,
+                max_right,
+                e,
+                extra.hovered_pill == Some(HoveredPill::Launcher),
+                extra.launcher_open,
+                extra.launcher_query,
+                extra.pt_br,
+                colors,
+            )
+        };
+        if let Some(hits) = extra.hits.as_deref_mut() {
+            hits.launcher = Some(hit);
+        }
+    }
+
     (left_end + ISLAND_MARGIN_X, right_start - ISLAND_MARGIN_X)
 }
 
@@ -1210,7 +1329,9 @@ impl Bar {
     fn current_frame_interval(&self) -> Duration {
         if self.island.is_animating()
             || self.ws_is_animating()
-            || (self.config.modules.launcher && self.launcher_panel.is_animating())
+            || (self.config.modules.launcher
+                && (self.launcher_panel.is_animating()
+                    || self.launcher_expand.is_animating(self.config.animations)))
             || (self.config.modules.metrics && self.metrics_panel.is_animating())
             || (self.config.modules.clock && self.clock_panel.is_animating())
             || ((self.config.modules.audio || self.config.modules.mic)
@@ -1353,7 +1474,15 @@ impl Bar {
         self.power_panel.set_animations(cfg.animations);
         if !cfg.modules.launcher {
             self.launcher_panel.close();
+            self.launcher_expand.open = false;
+            self.launcher_expand.snap();
+            self.island.set_visibility(1.0);
             self.sync_keyboard_interactivity();
+        } else if !cfg.animations.enabled {
+            self.launcher_expand.open = self.launcher_panel.is_open()
+                || self.hovered_pill == Some(HoveredPill::Launcher);
+            self.launcher_expand.snap();
+            self.island.set_visibility(1.0 - self.launcher_expand.value);
         }
         if !cfg.modules.metrics {
             self.metrics_panel.close();
@@ -1384,6 +1513,12 @@ impl Bar {
     }
 
     fn advance_animations(&mut self, dt_secs: f32) {
+        let want_search_expand = self.config.modules.launcher
+            && (self.launcher_panel.is_open()
+                || self.hovered_pill == Some(HoveredPill::Launcher));
+        self.launcher_expand.open = want_search_expand;
+        self.launcher_expand.advance(dt_secs, self.config.animations);
+        self.island.set_visibility(1.0 - self.launcher_expand.value);
         self.island.advance(dt_secs);
         self.launcher_panel.advance(dt_secs);
         self.metrics_panel.advance(dt_secs);
@@ -1630,6 +1765,10 @@ impl Bar {
             temp_text: &self.temp_text,
             hovered_pill: self.hovered_pill,
             launcher_open: self.launcher_panel.is_open(),
+            launcher_expand: self.launcher_expand.value,
+            launcher_query: self.launcher_panel.query(),
+            pt_br,
+            defer_launcher: true,
             clock_open: self.clock_panel.is_open(),
             audio_open: self.audio_panel.is_open(),
             network_open: self.network_panel.is_open(),
@@ -1669,6 +1808,28 @@ impl Bar {
                 island_max_x,
                 bottom,
             );
+        }
+        // Draw the search pill above the fading/zooming music island so the sideways expand stays crisp.
+        if self.config.modules.launcher {
+            if let Some(r) = self.hits.launcher {
+                let pill_y = bar_y + (HEIGHT as f32 - PILL_HEIGHT) * 0.5;
+                let updated = draw_search_pill(
+                    pixmap,
+                    &mut self.text,
+                    r.x,
+                    pill_y,
+                    bar_y,
+                    HEIGHT as f32,
+                    island_max_x,
+                    self.launcher_expand.value,
+                    self.hovered_pill == Some(HoveredPill::Launcher),
+                    self.launcher_panel.is_open(),
+                    self.launcher_panel.query(),
+                    pt_br,
+                    &self.colors,
+                );
+                self.hits.launcher = Some(updated);
+            }
         }
         if self.config.modules.launcher {
             if let Some(r) = self.hits.launcher {
@@ -2011,6 +2172,7 @@ pub fn run() -> Result<(), String> {
         text,
         island,
         launcher_panel,
+        launcher_expand: CardSpring::new(),
         metrics_panel,
         clock_panel,
         audio_panel,
@@ -2253,6 +2415,9 @@ impl PointerHandler for Bar {
                     if next_pill != self.hovered_pill {
                         self.hovered_pill = next_pill;
                         self.metrics_hovered = next_pill == Some(HoveredPill::Metrics);
+                        self.launcher_expand.open = self.config.modules.launcher
+                            && (self.launcher_panel.is_open()
+                                || next_pill == Some(HoveredPill::Launcher));
                         needs_redraw = true;
                     }
                 }
@@ -2274,6 +2439,8 @@ impl PointerHandler for Bar {
                     }
                     if self.hovered_pill.take().is_some() || self.metrics_hovered {
                         self.metrics_hovered = false;
+                        self.launcher_expand.open =
+                            self.config.modules.launcher && self.launcher_panel.is_open();
                         needs_redraw = true;
                     }
                 }
@@ -3543,10 +3710,7 @@ mod tests {
     }
 
     fn load_demo_cover() -> Option<crate::data::album_art::AlbumArt> {
-        let bytes = std::fs::read(
-            "public/assets/aistudio/IMG_5c60ecd9-91c9-4c33-b9d8-0f76dc2065a8_6852d213.png",
-        )
-        .ok()?;
+        let bytes = std::fs::read("assets/demo-cover.png").ok()?;
         crate::data::album_art::decode_and_prepare(&bytes)
     }
 

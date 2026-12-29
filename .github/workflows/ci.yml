@@ -16,6 +16,9 @@ on:
       - "*.example.*"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -23,11 +26,14 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # Skip DWARF debug info to cut compile time and cache size significantly.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v4
@@ -44,12 +50,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-x86_64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') }}
           cache-on-failure: false
 
       - name: Run tests
-        run: cargo test --locked
-
-      - name: Build release binary
-        if: github.event_name != 'pull_request'
-        run: cargo build --release --locked
+        run: |
+          if [ -f Cargo.lock ]; then
+            cargo test --locked
+          else
+            cargo test
+          fi

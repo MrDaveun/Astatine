@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -16,11 +16,14 @@ permissions:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # Skip DWARF debug info during tests to reduce build time and disk usage.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
 
     steps:
       - uses: actions/checkout@v4
@@ -37,14 +40,19 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-x86_64
-          save-if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          cache-workspace-crates: false
+          # Reuse the warm cache written by CI on main/master instead of duplicating per tag.
+          save-if: false
           cache-on-failure: false
 
-      - name: Run tests
-        run: cargo test --locked
-
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Run tests and build release binary
+        run: |
+          FLAGS=""
+          if [ -f Cargo.lock ]; then
+            FLAGS="--locked"
+          fi
+          cargo test $FLAGS
+          cargo build --release $FLAGS
 
       - name: Check shared library dependencies
         run: ldd target/release/astatine
@@ -54,9 +62,9 @@ jobs:
           mkdir -p dist
           cp target/release/astatine dist/astatine
           chmod +x dist/astatine
-          tar -czf dist/astatine-x86_64-linux.tar.gz \
+          tar -I 'gzip -9' -cf dist/astatine-x86_64-linux.tar.gz \
             -C dist astatine \
-            -C .. README.md README.pt-BR.md config.example.toml hyprland-example.lua hyprland-example.conf LICENSE
+            -C .. README.md README.pt-BR.md config.example.toml hyprland-example.lua hyprland-example.conf LICENSE assets/OFL.txt
           rm -f dist/astatine
 
       - name: Create GitHub Release

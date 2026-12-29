@@ -17,15 +17,15 @@
 Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. Ships as a single self-contained Linux binary (`x86_64`) with an embedded font (`Poppins-Regular`) and an animated cat that reacts to CPU usage.
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.gif" alt="Astatine Animated Preview (v0.7.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.gif" alt="Astatine Animated Preview (v0.1.0)" width="100%" />
   <br />
-  <sub>Animated preview of <code>v0.7.0-beta</code> (editorial glass backdrop, weather, audio/mic mixer, keyboard layout, calendar, expandable CPU/RAM panel &amp; sharper expanded album art)</sub>
+  <sub>Animated preview of <code>v0.1.0</code> (editorial glass backdrop, weather, audio/mic mixer, keyboard layout, calendar, expandable CPU/RAM panel &amp; sharper expanded album art)</sub>
 </p>
 
 <p align="center">
-  <img src="assets/v0.7.0-beta/preview.png" alt="Astatine Static Preview (v0.7.0-beta)" width="100%" />
+  <img src="assets/v0.7.0-beta/preview.png" alt="Astatine Static Preview (v0.1.0)" width="100%" />
   <br />
-  <sub>Static preview of <code>v0.7.0-beta</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + all v0.7.0 dropdown cards &amp; frosted glass backdrop)</sub>
+  <sub>Static preview of <code>v0.1.0</code> (themes: <code>gold</code>, <code>tokyo-night</code>, <code>catppuccin</code>, <code>emerald</code> + all dropdown cards &amp; frosted glass backdrop)</sub>
 </p>
 
 <details>
@@ -130,6 +130,7 @@ theme = "gold"
 # vpn = "#78D2E1"
 
 [bar]
+position = "top"           # "top" or "bottom"
 margin_top = 6             # 0..=48
 margin_sides = 10          # 0..=64
 radius = 12                # 0..=17
@@ -139,16 +140,34 @@ cat = true
 launcher = true
 metrics = true
 workspaces = true
+weather = true
 island = true
+mic = true
+keyboard = true
 network = true
+audio = true
 battery = true
 clock = true
+power = true
+
+[metrics]
+show_temp = false
 
 [island]
 expand = "hover"           # "hover", "click", "always", or "never"
 album_art = true
 show_progress = true
 show_time = true
+
+[clock]
+show_seconds = false
+show_date = false
+locale = "auto"            # "auto", "pt-br", or "en"
+
+[weather]
+location = ""              # Empty = auto-detect by IP, or e.g. "Curitiba"
+unit = "c"                 # "c" or "f"
+refresh_minutes = 15       # 5..=120
 
 [animations]
 enabled = true
@@ -175,4 +194,4 @@ cargo build --release
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The embedded `Poppins-Regular` font is licensed under the SIL Open Font License 1.1.
+MIT — see [LICENSE](LICENSE). The embedded `Poppins-Regular` font is licensed under the [SIL Open Font License 1.1](assets/OFL.txt).

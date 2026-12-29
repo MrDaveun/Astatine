@@ -134,6 +134,8 @@ pub struct Island {
     art_mask: Option<Mask>,
     art_tile: Option<Pixmap>,
     art_fade: f32,
+    visibility: f32,
+    vis_canvas: Option<Pixmap>,
     colors: Colors,
     island_cfg: IslandConfig,
     anim_cfg: AnimationsConfig,
@@ -173,6 +175,8 @@ impl Island {
             art_mask: None,
             art_tile: None,
             art_fade: 1.0,
+            visibility: 1.0,
+            vis_canvas: None,
             colors: Colors::default(),
             island_cfg: IslandConfig::default(),
             anim_cfg: AnimationsConfig::default(),
@@ -224,7 +228,18 @@ impl Island {
 
     /// Returns `true` while the island is expanded or animating into/out of the card view.
     pub fn is_expanded(&self) -> bool {
-        self.expand_t > 0.008 || self.target_expanded()
+        self.visibility > 0.01 && (self.expand_t > 0.008 || self.target_expanded())
+    }
+
+    /// Sets the island visibility (`0.0` = hidden while search expands, `1.0` = fully visible).
+    /// Returning from `0.0` to `1.0` applies a smooth fade + subtle zoom-in effect.
+    pub fn set_visibility(&mut self, visibility: f32) {
+        let v = visibility.clamp(0.0, 1.0);
+        self.visibility = v;
+        if v <= 0.05 {
+            self.island_hovered = false;
+            self.hovered = None;
+        }
     }
 
     /// Returns the Wayland surface height needed to fit the floating bar and any expanded card.
@@ -239,7 +254,7 @@ impl Island {
 
     /// Returns the last rendered bounds `(x, y, w, h, radius)` when expanded past the bar edge.
     pub fn expanded_rect(&self) -> Option<(f32, f32, f32, f32, f32)> {
-        if self.expand_t <= 0.01 {
+        if self.visibility <= 0.01 || self.expand_t <= 0.01 {
             return None;
         }
         let r = self.pill_rect?;
@@ -483,6 +498,12 @@ impl Island {
     /// Updates pointer hover state (both control buttons and card body).
     /// Returns `true` if a redraw or surface resize check is needed.
     pub fn set_hover(&mut self, pos: Option<(f32, f32)>) -> bool {
+        if self.visibility < 0.5 {
+            let changed = self.hovered.is_some() || self.island_hovered;
+            self.hovered = None;
+            self.island_hovered = false;
+            return changed;
+        }
         let next_action = pos.and_then(|(x, y)| self.hit_test(x, y));
         let next_inside = pos
             .and_then(|(x, y)| self.pill_rect.map(|r| r.contains(x, y)))
@@ -560,15 +581,71 @@ impl Island {
         self.next_rect = None;
         self.pill_rect = None;
 
+        let vis = self.visibility.clamp(0.0, 1.0);
+        if vis <= 0.01 {
+            return;
+        }
+
         let available = (max_x - min_x).max(0.0);
         if available < MIN_DRAW_WIDTH {
             return;
         }
 
+        if vis >= 0.999 {
+            match self.mode {
+                IslandMode::Music => {
+                    self.draw_music(pixmap, text, bar_w, bar_y, bar_h, min_x, max_x, bottom_anchor);
+                }
+            }
+            return;
+        }
+
+        // Smooth fade + subtle zoom-in when hiding/returning alongside the expanding search pill.
+        let (pw, ph) = (pixmap.width(), pixmap.height());
+        if self
+            .vis_canvas
+            .as_ref()
+            .is_none_or(|p| p.width() != pw || p.height() != ph)
+        {
+            self.vis_canvas = Pixmap::new(pw, ph);
+        }
+        let Some(mut tmp) = self.vis_canvas.take() else {
+            return;
+        };
+        tmp.data_mut().fill(0);
         match self.mode {
             IslandMode::Music => {
-                self.draw_music(pixmap, text, bar_w, bar_y, bar_h, min_x, max_x, bottom_anchor);
+                self.draw_music(&mut tmp, text, bar_w, bar_y, bar_h, min_x, max_x, bottom_anchor);
             }
+        }
+        let alpha = ease_out_cubic(vis);
+        let zoom = lerp(0.86, 1.0, ease_out_back_soft(vis));
+        let (cx, cy) = self.pill_rect.map_or(
+            (bar_w * 0.5, bar_y + bar_h * 0.5),
+            |r| (r.x + r.w * 0.5, r.y + r.h * 0.5),
+        );
+        let ts = Transform::from_translate(-cx, -cy)
+            .post_scale(zoom, zoom)
+            .post_translate(cx, cy);
+        pixmap.draw_pixmap(
+            0,
+            0,
+            tmp.as_ref(),
+            &PixmapPaint {
+                opacity: alpha,
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            ts,
+            None,
+        );
+        self.vis_canvas = Some(tmp);
+
+        if vis < 0.5 {
+            self.prev_rect = None;
+            self.play_rect = None;
+            self.next_rect = None;
+            self.pill_rect = None;
         }
     }
 
@@ -1280,6 +1357,18 @@ fn ease_in_out_cubic(t: f32) -> f32 {
     }
 }
 
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn ease_out_back_soft(t: f32) -> f32 {
+    let c1 = 1.15_f32;
+    let c3 = c1 + 1.0;
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + c3 * u * u * u + c1 * u * u
+}
+
 fn scale_alpha(color: (u8, u8, u8, u8), factor: f32) -> (u8, u8, u8, u8) {
     let a = (color.3 as f32 * factor.clamp(0.0, 1.0)).round() as u8;
     (color.0, color.1, color.2, a)
@@ -1412,13 +1501,13 @@ fn draw_art_pill(
             return;
         };
 
-        // 1) Soft aspect-preserving ambient bleed across the right region for smooth color mood.
-        let ambient_w = (w * lerp(0.68, 0.78, expand_t)).max(h);
+        // 1) Soft aspect-preserving ambient bleed kept tight on the right side so art never drifts left.
+        let ambient_w = (w * lerp(0.46, 0.56, expand_t)).max(h);
         let ambient_scale = (ambient_w / art.width as f32).max(h / art.height as f32) * settle_zoom;
         let ambient_draw_w = art.width as f32 * ambient_scale;
         let ambient_draw_h = art.height as f32 * ambient_scale;
         let ambient_paint = PixmapPaint {
-            opacity: (opacity * lerp(0.42, 0.48, expand_t)).clamp(0.0, 1.0),
+            opacity: (opacity * lerp(0.40, 0.46, expand_t)).clamp(0.0, 1.0),
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
@@ -1438,10 +1527,10 @@ fn draw_art_pill(
             Some(mask),
         );
 
-        // 2) Proportional cover anchored on the right with a feathered left edge.
+        // 2) Proportional cover anchored exact-pixel flush on the right with a feathered left edge.
         //    Cross-fades smoothly from blurred (compact) to crisp (expanded) so the
         //    cover clearly focuses in as the card opens.
-        let cover_scale_mul = lerp(1.22, 1.04, expand_t) * settle_zoom;
+        let cover_scale_mul = lerp(1.16, 1.04, expand_t) * settle_zoom;
         let (sharp_bytes, sharp_w, sharp_h) = art.sharp_layer();
         let sharp_src = PixmapRef::from_bytes(sharp_bytes, sharp_w, sharp_h);
         let draw_ref_h = sharp_src.map_or(art.height as f32, |_| sharp_h as f32);
@@ -1460,7 +1549,10 @@ fn draw_art_pill(
         if let Some(tile) = art_tile.as_mut() {
             tile.data_mut().fill(0);
             let blur_scale = (h * cover_scale_mul) / art.height as f32;
+            let blur_draw_w = art.width as f32 * blur_scale;
             let blur_draw_h = art.height as f32 * blur_scale;
+            let blur_x = tile_w as f32 - blur_draw_w;
+            let sharp_x = tile_w as f32 - draw_w;
             if expand_t < 0.99 || sharp_src.is_none() {
                 tile.draw_pixmap(
                     0,
@@ -1470,7 +1562,14 @@ fn draw_art_pill(
                         quality: FilterQuality::Bilinear,
                         ..PixmapPaint::default()
                     },
-                    Transform::from_row(blur_scale, 0.0, 0.0, blur_scale, 0.0, (h - blur_draw_h) * 0.5),
+                    Transform::from_row(
+                        blur_scale,
+                        0.0,
+                        0.0,
+                        blur_scale,
+                        blur_x,
+                        (h - blur_draw_h) * 0.5,
+                    ),
                     None,
                 );
             }
@@ -1490,14 +1589,14 @@ fn draw_art_pill(
                             0.0,
                             0.0,
                             scale_sharp,
-                            0.0,
+                            sharp_x,
                             (h - draw_h) * 0.5,
                         ),
                         None,
                     );
                 }
             }
-            let feather_end = lerp(0.42, 0.34, expand_t);
+            let feather_end = lerp(0.38, 0.30, expand_t);
             if let (Some(tile_rect), Some(feather)) = (
                 Rect::from_xywh(0.0, 0.0, tile_w as f32, tile_h as f32),
                 LinearGradient::new(
@@ -1525,13 +1624,12 @@ fn draw_art_pill(
                 quality: FilterQuality::Bilinear,
                 ..PixmapPaint::default()
             };
-            let right_inset = lerp(1.0, 0.0, expand_t);
             target.draw_pixmap(
                 0,
                 0,
                 tile.as_ref(),
                 &paint,
-                Transform::from_translate(lx + w - draw_w - right_inset, ly),
+                Transform::from_translate(lx + w - tile_w as f32, ly),
                 Some(mask),
             );
         }
