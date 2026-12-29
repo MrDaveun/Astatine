@@ -58,7 +58,7 @@ Written in pure Rust with `smithay-client-toolkit`, `tiny-skia`, and `fontdue`. 
 
 ## Features
 
-- **Left**: Balanced animated cat with smooth state transitions (`Sleeping`, `Awake`, `Walking`, `Agitated`), clickable `CPU xx% | RAM xx%` pill (with optional CPU temperature via `[metrics] show_temp = true`) that expands into a **details card** (CPU history sparkline, per-core bars, frequency, temperature, load average, segmented RAM bar, buffers, available memory, and swap), clickable Hyprland workspaces pill (with sliding active indicator), and optional **weather pill** (non-blocking `wttr.in` via `curl` with vector sun/moon/cloud/rain/storm/snow icons; click to refresh, auto-hides while offline)
+- **Left**: Balanced animated cat with smooth state transitions (`Sleeping`, `Awake`, `Walking`, `Agitated`), clickable **program search / app launcher** button (`🔍`, pure-Rust XDG `.desktop` scanner with live keyboard filtering, `↑`/`↓` navigation, `Enter` to launch, and `Esc` to close), clickable `CPU xx% | RAM xx%` pill (with optional CPU temperature via `[metrics] show_temp = true`) that expands into a **details card** (CPU history sparkline, per-core bars, frequency, temperature, load average, segmented RAM bar, buffers, available memory, and swap), clickable Hyprland workspaces pill (with sliding active indicator), and optional **weather pill** (non-blocking `wttr.in` via `curl` with vector sun/moon/cloud/rain/storm/snow icons; click to refresh, auto-hides while offline)
 - **Center**: Animated multitasking music island powered by MPRIS that smoothly morphs into a **rectangular card** on hover or click (configurable via `expand = "hover" | "click" | "always" | "never"`). Cross-fades from blurred album art (`mpris:artUrl`, PNG/JPEG/WebP, local `file://` and async `http(s)://` via `curl`) in compact mode to a sharper `96×96` cover when expanded, with a seamless feathered left edge and horizontal gradient to pure black behind the title, artist, and media controls (`⏮ ⏯ ⏭`). Uses a tight Wayland `wl_region` input mask so transparent space beside expanded cards stays click-through to windows underneath, without shifting Hyprland's exclusive zone
 - **Right**: Combined **microphone & audio volume** pill (`wpctl` / `pactl`, scroll wheel adjusts volume, right-click toggles mute, left-click opens a mixer card with interactive sliders), clickable **keyboard layout** pill (native Hyprland IPC, cycles layout on click), clickable **network status icon** (opens a details card with interface, IPv4, Wi-Fi signal bar, VPN badge, and live RX/TX throughput) paired with the battery pill, clickable **clock pill** (optional seconds/date, opens an interactive **calendar card** with localized dates and month navigation), and a **power button** pill (menu for Lock, Suspend, Log out, Reboot, and Shut down with two-click confirmation for destructive actions)
 - **Top or bottom anchor**: Set `[bar] position = "bottom"` to dock the floating bar at the bottom edge — every expandable card automatically grows upward above the bar
@@ -136,6 +136,7 @@ radius = 12                # 0..=17
 
 [modules]
 cat = true
+launcher = true
 metrics = true
 workspaces = true
 island = true
@@ -159,8 +160,8 @@ speed = 1.0                # 0.25..=3.0
 Pushing a version tag (`v*`) automatically runs tests, compiles the `x86_64-unknown-linux-gnu` release binary, and publishes `astatine-x86_64-linux.tar.gz` to GitHub Releases:
 
 ```bash
-git tag v0.7.0-beta
-git push origin v0.7.0-beta
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 ## Build from source

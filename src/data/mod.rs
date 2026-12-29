@@ -1,4 +1,5 @@
 pub mod album_art;
+pub mod apps;
 pub mod audio;
 pub mod battery;
 pub mod cat;

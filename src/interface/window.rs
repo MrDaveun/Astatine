@@ -11,8 +11,8 @@ use smithay_client_toolkit::{
         calloop_wayland_source::WaylandSource,
         client::{
             globals::registry_queue_init,
-            protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-            Connection, QueueHandle,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            Connection, Dispatch, QueueHandle, WEnum,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -41,6 +41,7 @@ use super::cat::{draw_cat_animated, CatAnimator};
 use super::clock::ClockPanel;
 use super::island::Island;
 use super::keyboard::{draw_keyboard_icon, ICON_WIDTH as KEYBOARD_ICON_WIDTH};
+use super::launcher::{draw_search_icon, LauncherKeyOutcome, LauncherPanel};
 use super::metrics::MetricsPanel;
 use super::network::{draw_network_colored, ICON_WIDTH as NETWORK_ICON_WIDTH};
 use super::network_panel::NetworkPanel;
@@ -48,6 +49,7 @@ use super::pixels::rgba_to_argb;
 use super::power::{draw_power_icon, PowerPanel};
 use super::text::TextRenderer;
 use super::weather::{draw_weather_icon, ICON_WIDTH as WEATHER_ICON_WIDTH};
+use crate::data::apps::{self, KEY_LEFTSHIFT, KEY_RIGHTSHIFT};
 use crate::data::audio::{AudioController, AudioState};
 use crate::data::battery::{battery_info, Battery};
 use crate::data::cat::{state_cat, State};
@@ -126,6 +128,7 @@ impl WsHit {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PillHits {
+    launcher: Option<HitRect>,
     metrics: Option<(f32, f32, f32, f32)>,
     weather: Option<HitRect>,
     mic: Option<HitRect>,
@@ -139,6 +142,7 @@ struct PillHits {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoveredPill {
+    Launcher,
     Metrics,
     Weather,
     Audio,
@@ -155,6 +159,10 @@ struct Bar {
     output_state: OutputState,
     seat_state: SeatState,
     pointer: Option<wl_pointer::WlPointer>,
+    wl_keyboard: Option<wl_keyboard::WlKeyboard>,
+    kbd_shift: bool,
+    kbd_caps: bool,
+    kbd_interactivity: KeyboardInteractivity,
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
@@ -163,6 +171,7 @@ struct Bar {
     pixmap: Option<Pixmap>,
     text: TextRenderer,
     island: Island,
+    launcher_panel: LauncherPanel,
     metrics_panel: MetricsPanel,
     clock_panel: ClockPanel,
     audio_panel: AudioPanel,
@@ -353,6 +362,7 @@ struct ExtraSideData<'a> {
     show_temp: bool,
     temp_text: &'a str,
     hovered_pill: Option<HoveredPill>,
+    launcher_open: bool,
     clock_open: bool,
     audio_open: bool,
     network_open: bool,
@@ -372,6 +382,7 @@ impl Default for ExtraSideData<'_> {
             show_temp: false,
             temp_text: "",
             hovered_pill: None,
+            launcher_open: false,
             clock_open: false,
             audio_open: false,
             network_open: false,
@@ -539,9 +550,28 @@ fn paint_side_pills_ext(
         PADDING_X - PILL_GAP
     };
 
+    // ---- Left circular button: Program search / app launcher ----
+    if modules.launcher {
+        let l_w = PILL_HEIGHT;
+        let l_x = left_end + PILL_GAP;
+        let hovered = extra.hovered_pill == Some(HoveredPill::Launcher);
+        let (fill, border) = pill_style(colors, hovered, extra.launcher_open, PILL_BORDER);
+        draw_pill(pixmap, l_x, pill_y, l_w, PILL_HEIGHT, fill, border);
+        let icon_col = if hovered || extra.launcher_open {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        draw_search_icon(pixmap, l_x + l_w * 0.5, center_y, 0.84, icon_col);
+        if let Some(hits) = extra.hits.as_deref_mut() {
+            hits.launcher = Some(HitRect::new(l_x, pill_y, l_w, PILL_HEIGHT));
+        }
+        left_end = l_x + l_w;
+    }
+
     // ---- Left pill: CPU & RAM (plus optional temp) together ----
     if modules.metrics {
-        let metrics_x = if modules.cat { METRICS_PILL_X } else { PADDING_X };
+        let metrics_x = left_end + PILL_GAP;
         let cpu_label_w = text.measure("CPU", METRIC_FONT_SIZE);
         let cpu_val_w = text.measure(cpu_val, METRIC_FONT_SIZE);
         let ram_label_w = text.measure("RAM", METRIC_FONT_SIZE);
@@ -1180,6 +1210,7 @@ impl Bar {
     fn current_frame_interval(&self) -> Duration {
         if self.island.is_animating()
             || self.ws_is_animating()
+            || (self.config.modules.launcher && self.launcher_panel.is_animating())
             || (self.config.modules.metrics && self.metrics_panel.is_animating())
             || (self.config.modules.clock && self.clock_panel.is_animating())
             || ((self.config.modules.audio || self.config.modules.mic)
@@ -1194,7 +1225,23 @@ impl Bar {
         }
     }
 
+    fn sync_keyboard_interactivity(&mut self) {
+        let want = if self.launcher_panel.is_open() {
+            KeyboardInteractivity::OnDemand
+        } else {
+            KeyboardInteractivity::None
+        };
+        if want != self.kbd_interactivity {
+            self.kbd_interactivity = want;
+            self.layer.set_keyboard_interactivity(want);
+            self.layer.commit();
+        }
+    }
+
     fn close_other_panels(&mut self, keep: Option<HoveredPill>) {
+        if keep != Some(HoveredPill::Launcher) {
+            self.launcher_panel.close();
+        }
         if keep != Some(HoveredPill::Metrics) {
             self.metrics_panel.close();
         }
@@ -1210,11 +1257,17 @@ impl Bar {
         if keep != Some(HoveredPill::Power) {
             self.power_panel.close();
         }
+        self.sync_keyboard_interactivity();
     }
 
     fn sync_surface_height(&mut self) {
         let island_h = if self.config.modules.island {
             self.island.required_surface_height(HEIGHT)
+        } else {
+            HEIGHT
+        };
+        let launcher_h = if self.config.modules.launcher {
+            (HEIGHT as f32 + self.launcher_panel.required_extra_height()).ceil() as u32
         } else {
             HEIGHT
         };
@@ -1247,6 +1300,7 @@ impl Bar {
             HEIGHT
         };
         let needed = island_h
+            .max(launcher_h)
             .max(metrics_h)
             .max(clock_h)
             .max(audio_h)
@@ -1285,6 +1339,8 @@ impl Bar {
         self.colors = cfg.colors;
         self.island.set_colors(cfg.colors);
         self.island.set_config(cfg.island, cfg.animations);
+        self.launcher_panel.set_colors(cfg.colors);
+        self.launcher_panel.set_animations(cfg.animations);
         self.metrics_panel.set_colors(cfg.colors);
         self.metrics_panel.set_animations(cfg.animations);
         self.clock_panel.set_colors(cfg.colors);
@@ -1295,6 +1351,10 @@ impl Bar {
         self.network_panel.set_animations(cfg.animations);
         self.power_panel.set_colors(cfg.colors);
         self.power_panel.set_animations(cfg.animations);
+        if !cfg.modules.launcher {
+            self.launcher_panel.close();
+            self.sync_keyboard_interactivity();
+        }
         if !cfg.modules.metrics {
             self.metrics_panel.close();
         }
@@ -1325,6 +1385,7 @@ impl Bar {
 
     fn advance_animations(&mut self, dt_secs: f32) {
         self.island.advance(dt_secs);
+        self.launcher_panel.advance(dt_secs);
         self.metrics_panel.advance(dt_secs);
         self.clock_panel.advance(dt_secs);
         self.audio_panel.advance(dt_secs);
@@ -1463,6 +1524,9 @@ impl Bar {
     }
 
     fn hit_test_pill(&self, x: f32, y: f32) -> Option<HoveredPill> {
+        if self.hits.launcher.is_some_and(|r| r.contains(x, y)) {
+            return Some(HoveredPill::Launcher);
+        }
         if self.hit_test_metrics(x, y) {
             return Some(HoveredPill::Metrics);
         }
@@ -1488,7 +1552,8 @@ impl Bar {
     }
 
     fn any_panel_contains(&self, x: f32, y: f32) -> bool {
-        self.metrics_panel.contains(x, y)
+        self.launcher_panel.contains(x, y)
+            || self.metrics_panel.contains(x, y)
             || self.clock_panel.contains(x, y)
             || self.audio_panel.contains(x, y)
             || self.network_panel.contains(x, y)
@@ -1496,7 +1561,8 @@ impl Bar {
     }
 
     fn any_panel_open(&self) -> bool {
-        self.metrics_panel.is_open()
+        self.launcher_panel.is_open()
+            || self.metrics_panel.is_open()
             || self.clock_panel.is_open()
             || self.audio_panel.is_open()
             || self.network_panel.is_open()
@@ -1563,6 +1629,7 @@ impl Bar {
             show_temp: self.config.metrics.show_temp,
             temp_text: &self.temp_text,
             hovered_pill: self.hovered_pill,
+            launcher_open: self.launcher_panel.is_open(),
             clock_open: self.clock_panel.is_open(),
             audio_open: self.audio_panel.is_open(),
             network_open: self.network_panel.is_open(),
@@ -1601,6 +1668,21 @@ impl Bar {
                 island_min_x,
                 island_max_x,
                 bottom,
+            );
+        }
+        if self.config.modules.launcher {
+            if let Some(r) = self.hits.launcher {
+                self.launcher_panel.set_anchor_x(r.x);
+            }
+            self.launcher_panel.draw(
+                pixmap,
+                &mut self.text,
+                elapsed,
+                w as f32,
+                bar_y,
+                HEIGHT as f32,
+                bottom,
+                pt_br,
             );
         }
         if self.config.modules.metrics {
@@ -1681,6 +1763,11 @@ impl Bar {
                 };
                 if self.config.modules.island {
                     if let Some(r) = self.island.expanded_rect() {
+                        add_rect(r);
+                    }
+                }
+                if self.config.modules.launcher {
+                    if let Some(r) = self.launcher_panel.expanded_rect() {
                         add_rect(r);
                     }
                 }
@@ -1802,6 +1889,9 @@ pub fn run() -> Result<(), String> {
     if config.modules.island {
         island.refresh();
     }
+    let mut launcher_panel = LauncherPanel::new();
+    launcher_panel.set_colors(colors);
+    launcher_panel.set_animations(config.animations);
     let mut metrics_panel = MetricsPanel::new();
     metrics_panel.set_colors(colors);
     metrics_panel.set_animations(config.animations);
@@ -1908,6 +1998,10 @@ pub fn run() -> Result<(), String> {
         output_state: OutputState::new(&globals, &qh),
         seat_state: SeatState::new(&globals, &qh),
         pointer: None,
+        wl_keyboard: None,
+        kbd_shift: false,
+        kbd_caps: false,
+        kbd_interactivity: KeyboardInteractivity::None,
         shm,
         pool,
         layer,
@@ -1916,6 +2010,7 @@ pub fn run() -> Result<(), String> {
         pixmap: None,
         text,
         island,
+        launcher_panel,
         metrics_panel,
         clock_panel,
         audio_panel,
@@ -2025,6 +2120,8 @@ impl SeatHandler for Bar {
                 Ok(pointer) => self.pointer = Some(pointer),
                 Err(err) => eprintln!("astatine: failed to bind Wayland pointer: {err}"),
             }
+        } else if capability == Capability::Keyboard && self.wl_keyboard.is_none() {
+            self.wl_keyboard = Some(seat.get_keyboard(qh, ()));
         }
     }
 
@@ -2039,10 +2136,81 @@ impl SeatHandler for Bar {
             if let Some(pointer) = self.pointer.take() {
                 pointer.release();
             }
+        } else if capability == Capability::Keyboard {
+            if let Some(kbd) = self.wl_keyboard.take() {
+                kbd.release();
+            }
+            self.kbd_shift = false;
+            self.kbd_caps = false;
         }
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Bar {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut needs_redraw = false;
+        match event {
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                ..
+            } => {
+                state.kbd_shift = (mods_depressed & 1) != 0 || (mods_latched & 1) != 0;
+                state.kbd_caps = (mods_locked & 2) != 0;
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.kbd_shift = false;
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => {
+                let pressed = matches!(key_state, WEnum::Value(wl_keyboard::KeyState::Pressed));
+                if key == KEY_LEFTSHIFT || key == KEY_RIGHTSHIFT {
+                    state.kbd_shift = pressed;
+                    return;
+                }
+                if pressed && state.launcher_panel.is_open() {
+                    let shifted = state.kbd_shift ^ state.kbd_caps;
+                    match state.launcher_panel.handle_key(key, shifted) {
+                        LauncherKeyOutcome::Ignored => {}
+                        LauncherKeyOutcome::Redraw => {
+                            needs_redraw = true;
+                        }
+                        LauncherKeyOutcome::Closed => {
+                            state.sync_keyboard_interactivity();
+                            state.sync_surface_height();
+                            needs_redraw = true;
+                        }
+                        LauncherKeyOutcome::Launch(app) => {
+                            state.sync_keyboard_interactivity();
+                            state.sync_surface_height();
+                            apps::launch_app(&app);
+                            needs_redraw = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if needs_redraw && state.configured {
+            let dt = state.last_draw.elapsed().as_secs_f32();
+            state.advance_animations(dt);
+            state.last_draw = Instant::now();
+            state.draw();
+        }
+    }
 }
 
 impl PointerHandler for Bar {
@@ -2062,6 +2230,9 @@ impl PointerHandler for Bar {
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     if self.island.set_hover(Some((x, y))) {
+                        needs_redraw = true;
+                    }
+                    if self.launcher_panel.set_hover(Some((x, y))) {
                         needs_redraw = true;
                     }
                     if self.clock_panel.set_hover(Some((x, y))) {
@@ -2142,6 +2313,11 @@ impl PointerHandler for Bar {
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
                     if let Some(pill) = self.hit_test_pill(x, y) {
                         match pill {
+                            HoveredPill::Launcher => {
+                                self.close_other_panels(Some(HoveredPill::Launcher));
+                                self.launcher_panel.toggle();
+                                self.sync_keyboard_interactivity();
+                            }
                             HoveredPill::Metrics => {
                                 self.close_other_panels(Some(HoveredPill::Metrics));
                                 if self.metrics_panel.toggle() {
@@ -2212,6 +2388,13 @@ impl PointerHandler for Bar {
                         self.close_other_panels(None);
                         workspaces::switch_to(ws_id);
                         self.poll_workspaces();
+                        needs_redraw = true;
+                    } else if let Some(app) = self.launcher_panel.click(x, y) {
+                        self.sync_keyboard_interactivity();
+                        self.sync_surface_height();
+                        apps::launch_app(&app);
+                        needs_redraw = true;
+                    } else if self.launcher_panel.contains(x, y) {
                         needs_redraw = true;
                     } else if self.clock_panel.click(x, y) {
                         needs_redraw = true;

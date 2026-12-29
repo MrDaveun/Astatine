@@ -216,6 +216,7 @@ impl Default for BarConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModulesConfig {
     pub cat: bool,
+    pub launcher: bool,
     pub metrics: bool,
     pub workspaces: bool,
     pub weather: bool,
@@ -233,6 +234,7 @@ impl Default for ModulesConfig {
     fn default() -> Self {
         Self {
             cat: true,
+            launcher: true,
             metrics: true,
             workspaces: true,
             weather: true,
@@ -493,6 +495,7 @@ radius = 12
 # Toggle individual bar widgets on or off.
 [modules]
 cat = true
+launcher = true
 metrics = true
 workspaces = true
 weather = true
@@ -608,6 +611,8 @@ pub fn parse_config(raw: &str) -> Config {
             if let Some(flag) = parse_bool(val) {
                 if key.eq_ignore_ascii_case("cat") {
                     cfg.modules.cat = flag;
+                } else if eq_any_ci(key, &["launcher", "search", "apps"]) {
+                    cfg.modules.launcher = flag;
                 } else if eq_any_ci(key, &["metrics", "cpu_ram"]) {
                     cfg.modules.metrics = flag;
                 } else if eq_any_ci(key, &["workspaces", "ws"]) {

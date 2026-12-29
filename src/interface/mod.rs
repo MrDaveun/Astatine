@@ -5,6 +5,7 @@ pub mod cat;
 pub mod clock;
 pub mod island;
 pub mod keyboard;
+pub mod launcher;
 pub mod metrics;
 pub mod network;
 pub mod network_panel;
